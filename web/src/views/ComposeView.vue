@@ -600,7 +600,7 @@ async function submit() {
     <AppHeader />
     <main v-if="!session.unlocked" class="center-state"><VaultUnlock /></main>
     <main v-else class="compose-page">
-      <div class="compose-heading"><div><p class="eyebrow">{{ t("Send email") }}</p><h1>{{ t(title) }}</h1></div><RouterLink class="text-button" to="/mail">{{ t("Back to inbox") }}</RouterLink></div>
+      <div class="workspace-heading compose-heading"><h1>{{ t(title) }}</h1><RouterLink class="text-button" to="/mail">{{ t("Back to inbox") }}</RouterLink></div>
       <p v-if="draftRestored" class="compose-draft-restored" role="status"><span>{{ t("Draft restored from encrypted browser storage.") }}</span><button type="button" class="text-button" @click="discardDraft">{{ t("Discard draft") }}</button></p>
       <p v-if="loading">{{ t("Loading sender addresses…") }}</p>
       <p v-if="error" class="error" role="alert">{{ t(error) }}</p>
@@ -624,14 +624,21 @@ async function submit() {
           <p v-if="action === 'redirect'" class="redirect-explanation">{{ t("Redirect sends the original message unchanged, with Resent headers identifying your selected sender. Some SMTP providers may reject redirected messages.") }}</p>
           <ComposeTemplates v-if="action!=='redirect'" :draft="{to,cc,subject,text,html}" :disabled="sending||submissionPending||remoteSaving" @insert="insertTemplate" />
           <RichTextEditor :inline-images="inlineImages" v-if="action!=='redirect'" v-model="html" v-model:text="text" :disabled="sending||submissionPending||remoteSaving" @update:valid="bodyValid=$event" />
-          <details v-if="action!=='redirect'"><summary>{{ t("Optional message headers") }}</summary><label>{{ t("Organization") }}<input v-model="customHeaders.Organization" maxlength="256" /></label><label>{{ t("Importance") }}<select v-model="customHeaders.Importance"><option value="">{{ t("Provider default") }}</option><option value="low">{{ t("Low") }}</option><option value="normal">{{ t("Normal") }}</option><option value="high">{{ t("High") }}</option></select></label><label>{{ t("Priority") }}<select v-model="customHeaders['X-Priority']"><option value="">{{ t("Provider default") }}</option><option value="1">{{ t("High") }}</option><option value="3">{{ t("Normal") }}</option><option value="5">{{ t("Low") }}</option></select></label></details>
+          <details v-if="action!=='redirect'" class="compose-headers">
+            <summary>{{ t("Optional message headers") }}</summary>
+            <div class="compose-header-fields">
+              <label>{{ t("Organization") }}<input v-model="customHeaders.Organization" maxlength="256" /></label>
+              <label>{{ t("Importance") }}<select v-model="customHeaders.Importance"><option value="">{{ t("Provider default") }}</option><option value="low">{{ t("Low") }}</option><option value="normal">{{ t("Normal") }}</option><option value="high">{{ t("High") }}</option></select></label>
+              <label>{{ t("Priority") }}<select v-model="customHeaders['X-Priority']"><option value="">{{ t("Provider default") }}</option><option value="1">{{ t("High") }}</option><option value="3">{{ t("Normal") }}</option><option value="5">{{ t("Low") }}</option></select></label>
+            </div>
+          </details>
           <div v-if="action!=='redirect'&&selected?.signatures?.length" class="compose-signature"><label>{{ t("Signature") }}<select v-model="signatureID" @change="chooseSignature"><option value="">{{ t("None") }}</option><option v-for="item in selected.signatures" :key="item.id" :value="item.id">{{item.name}}</option></select></label><pre v-if="signatureText">{{signatureText}}</pre></div>
           <ul v-if="attachments.length" class="compose-attachments" :aria-label="t('Attachments')">
             <li v-for="(file, index) in attachments" :key="index"><AppIcon name="paperclip" :size="17" /><span class="attachment-name">{{ file.name }}</span><span class="attachment-size">{{ fileSize(file.size) }}</span><button type="button" class="icon-button" :aria-label="t('Remove attachment {0}', {'0': file.name})" @click="removeAttachment(index)"><AppIcon name="close" :size="15" /></button></li>
           </ul>
           <div v-if="action!=='redirect'" class="remote-draft-tools">
             <label>{{ t("Remote Drafts mailbox") }}<select v-model="remoteAccountID" @change="remoteDraft=null;remoteStatus='The previous remote copy, if any, was kept.'"><option value="">{{ t("None") }}</option><option v-for="account in accounts.filter(item=>item.folder_mapping?.drafts!==null)" :key="account.id" :value="account.id">{{account.name}}</option></select></label>
-            <button type="button" :disabled="!remoteAccountID||forwardIncomplete||!bodyValid||remoteUnconfirmed" @click="saveProviderDraft">{{remoteSaving?t("Saving…"):t("Save to IMAP Drafts")}}</button>
+            <button type="button" class="secondary" :disabled="!remoteAccountID||forwardIncomplete||!bodyValid||remoteUnconfirmed" @click="saveProviderDraft">{{remoteSaving?t("Saving…"):t("Save to IMAP Drafts")}}</button>
             <p v-if="!remoteAccountID" class="quiet">{{ t("Remote saving requires an IMAP account and an existing Drafts folder. The encrypted browser draft remains available on this browser.") }}</p>
             <p v-if="remoteStatus" role="status">{{t(remoteStatus)}}</p>
             <p v-if="remoteUnconfirmed" class="error">{{ t("The last save could not be confirmed. Inspect the provider Drafts folder before saving again.") }} <button type="button" @click="remoteUnconfirmed=false;remoteDraft=null">{{ t("I checked Drafts; start a new save") }}</button></p>

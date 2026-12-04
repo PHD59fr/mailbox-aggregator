@@ -76,6 +76,7 @@ const document = computed(() => {
   <p v-if="error" class="reader-error error" role="alert">{{ t(error) }} <button v-if="!message && !loading" type="button" class="text-button" @click="$emit('retry')">{{ t("Try again") }}</button></p>
   <div v-if="loading" class="empty-mail" role="status"><span class="empty-icon"><AppIcon name="mail" :size="28" /></span><p>{{ t("Opening message…") }}</p></div>
   <template v-else-if="message">
+    <slot name="organization" />
     <div class="reader-actions message-actions">
       <button v-if="message.draft" type="button" class="secondary" :disabled="message.truncated" @click="$emit('action','draft')">{{ t("Edit draft") }}</button>
       <button type="button" class="secondary" @click="$emit('action', 'reply')"><AppIcon name="reply" :size="15" />{{ t("Reply") }}</button>
