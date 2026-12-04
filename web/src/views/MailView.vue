@@ -39,6 +39,17 @@ async function startAction(action: MailAction) {
   await router.push({ path: '/compose', query: smtpConfigID ? { from: smtpConfigID } : {} })
 }
 const { rows, filter, folder, chooseView, sourceNotices, sources, folders, folderErrors, selected, message, reading, readError, downloading, marking, deleting, removeMessage, toggleSeen, loading, errors, hasMore, open, closeMessage, chooseMailbox, reload, loadMore, download } = useInbox()
+const folderViews = [
+  { view: 'unread', icon: 'mail' },
+  { view: 'sent', icon: 'send' },
+  { view: 'drafts', icon: 'edit' },
+  { view: 'flagged', icon: 'star' },
+  { view: 'all', icon: 'list' },
+  { view: 'custom', icon: 'folder' },
+  { view: 'tagged', icon: 'tag' },
+  { view: 'snoozed', icon: 'clock' },
+  { view: 'recent', icon: 'history' },
+] as const
 const checked=ref<string[]>([])
 const rowKey=(row:InboxRow)=>messageKey({accountID:row.accountID,folder:row.folder,validity:row.validity,uid:row.uid})
 const isSelected=(row:InboxRow)=>!!selected.value&&messageKey(selected.value)===rowKey(row)
@@ -83,6 +94,11 @@ async function openRow(row: InboxRow) {
   await pending
 }
 const sender = (row: InboxRow) => row.from.map(address => address.name || address.email).join(', ') || 'Unknown sender'
+function senderInitial(row: InboxRow) {
+  const address = row.from[0]
+  const [initial] = (address?.name || address?.email || '').trim()
+  return initial?.toLocaleUpperCase() || '–'
+}
 const shortDate = (date: string) => formatDate(date, {month:'short',day:'numeric'})
 let keyboardIndex=-1
 function stepMessage(step:number){if(!rows.value.length)return;const index=selected.value?rows.value.findIndex(row=>rowKey(row)===messageKey(selected.value!)):keyboardIndex;keyboardIndex=Math.max(0,Math.min(rows.value.length-1,index+step));void openRow(rows.value[keyboardIndex]!)}
@@ -97,7 +113,10 @@ const retry = () => { const row = rows.value.find(row => selected.value && rowKe
     <main v-else-if="!session.authenticated" class="center-state"><h1>{{ t("Session ended") }}</h1><RouterLink class="primary link-button" to="/login">{{ t("Sign in") }}</RouterLink></main>
     <main v-else-if="!session.unlocked" class="center-state"><VaultUnlock /></main>
     <main v-else>
-      <div class="workspace-heading"><div><h1>{{ folderTitle }}</h1><p>{{ plural("{count} mailbox", "{count} mailboxes", mailbox.accounts.length) }} · {{ formatNumber(mailbox.unseen) }} {{ t("unread") }}</p></div></div>
+      <div class="workspace-heading inbox-heading">
+        <div><h1>{{ folderTitle }}</h1><p>{{ plural("{count} mailbox", "{count} mailboxes", mailbox.accounts.length) }} <span aria-hidden="true">·</span> <strong>{{ formatNumber(mailbox.unseen) }} {{ t("unread") }}</strong></p></div>
+        <RouterLink class="primary" to="/compose"><AppIcon name="edit" :size="18" />{{ t("New message") }}</RouterLink>
+      </div>
       <div v-if="loading" class="mail-loading" role="status" aria-live="polite" aria-atomic="true"><AppIcon name="refresh" :size="19" /><div><h2>{{ mailbox.filtering ? t("Searching messages…") : t("Loading messages…") }}</h2><p>{{ mailbox.filtering ? t("Applying your search and filters.") : t("Fetching the latest messages.") }}</p></div></div>
       <MailWorkspaceTools :accountID="filter" :folder="folder" :folders="folders" @view="selectView" @mailbox="selectMailbox" />
       <section v-if="mailbox.filtersOpen" id="mail-filters" class="mail-filters" :aria-label="t('Mail filters')">
@@ -116,12 +135,20 @@ const retry = () => { const row = rows.value.find(row => selected.value && rowKe
         <aside class="accounts" :class="{ 'has-mailboxes': mailbox.accounts.length }">
           <button v-if="mailbox.accounts.length" ref="navigationToggle" type="button" class="mobile-mailbox-toggle" :aria-expanded="navigationOpen" :aria-controls="navigationID" @click="navigationOpen = !navigationOpen"><AppIcon name="folder" :size="18" /><span>{{ navigationLabel }}</span><b>{{ formatNumber(navigationUnseen) }} {{ t("unread") }}</b><AppIcon name="chevron" :size="16" :class="{ expanded: navigationOpen }" /></button>
           <div :id="navigationID" class="mailbox-navigation" :class="{ 'is-open': navigationOpen }" @keydown.esc="closeNavigation">
-          <p class="section-label">{{ t("Mailboxes") }}</p>
-          <button type="button" class="folder" :class="{ active: !filter && mailbox.view==='inbox' }" :aria-pressed="!filter && mailbox.view==='inbox'" @click="selectMailbox('')"><AppIcon name="inbox" :size="18" /><span>{{ t("All inboxes") }}</span><b>{{ formatNumber(mailbox.unseen) }}</b></button>
-          <div v-if="mailbox.accounts.length" class="combined-views" :aria-label="t('Combined views')"><button v-for="view in (['unread','sent','drafts','flagged','all','custom','tagged','snoozed','recent'] as const)" :key="view" type="button" class="folder" :class="{active:!filter&&mailbox.view===view}" :aria-pressed="!filter&&mailbox.view===view" @click="selectView(view)">{{t(combinedViews[view])}}</button></div>
+          <nav class="mailbox-views" :aria-label="t('Combined views')">
+            <p class="section-label">{{ t("Combined views") }}</p>
+            <button type="button" class="folder" :class="{ active: !filter && mailbox.view==='inbox' }" :aria-pressed="!filter && mailbox.view==='inbox'" @click="selectMailbox('')"><AppIcon name="inbox" :size="18" /><span>{{ t("All inboxes") }}</span><b>{{ formatNumber(mailbox.unseen) }}</b></button>
+            <template v-if="mailbox.accounts.length">
+              <button v-for="{ view, icon } in folderViews" :key="view" type="button" class="folder" :class="{active:!filter&&mailbox.view===view}" :aria-pressed="!filter&&mailbox.view===view" @click="selectView(view)"><AppIcon :name="icon" :size="17" /><span>{{ t(combinedViews[view]) }}</span></button>
+            </template>
+          </nav>
+          <p class="section-label mailbox-label">{{ t("Mailboxes") }}</p>
           <ul v-if="mailbox.accounts.length" class="mailbox-statuses">
             <li v-for="account in mailbox.accounts" :key="account.id">
-              <button type="button" class="mailbox-choice" :class="{ active: filter === account.id && folder === 'INBOX' }" :aria-pressed="filter === account.id && folder === 'INBOX'" @click="selectMailbox(account.id)"><strong>{{ account.name }}</strong><span v-if="mailbox.statuses[account.id]?.error" class="error">{{ t(mailbox.statuses[account.id]?.error) }}</span><span v-else-if="mailbox.statuses[account.id]">{{ mailbox.statuses[account.id]?.mode === 'idle' ? t("Live") : t("Every {0}s", {"0": mailbox.refreshInterval}) }} · {{ mailbox.statuses[account.id]?.unseen }} {{ t("unread") }}</span><span v-else>{{ t("Connecting…") }}</span></button>
+              <button type="button" class="mailbox-choice" :class="[accountColor(mailbox.display.colors[account.id]), { active: filter === account.id && folder === 'INBOX' }]" :aria-pressed="filter === account.id && folder === 'INBOX'" @click="selectMailbox(account.id)">
+                <span class="mailbox-mark"><AppIcon name="mail" :size="16" /></span>
+                <span class="mailbox-detail"><strong>{{ account.name }}</strong><span v-if="mailbox.statuses[account.id]?.error" class="error">{{ t(mailbox.statuses[account.id]?.error) }}</span><span v-else-if="mailbox.statuses[account.id]">{{ mailbox.statuses[account.id]?.mode === 'idle' ? t("Live") : t("Every {0}s", {"0": mailbox.refreshInterval}) }} · {{ mailbox.statuses[account.id]?.unseen }} {{ t("unread") }}</span><span v-else>{{ t("Connecting…") }}</span></span>
+              </button>
               <template v-if="account.sync_folders">
                 <p v-if="folderErrors[account.id]" class="folder-error error" role="alert">{{ t(folderErrors[account.id]) }} <button type="button" class="text-button" @click="mailbox.refresh()">{{ t("Try again") }}</button></p>
                 <p v-else-if="!folders[account.id]" class="quiet">{{ t("Synchronizing folders…") }}</p>
@@ -144,11 +171,26 @@ const retry = () => { const row = rows.value.find(row => selected.value && rowKe
           <p v-if="sources.length>1 && (mailbox.view!=='inbox'||mailbox.searchScope==='all')" class="quiet">{{ t("Results merge loaded pages from") }} {{sources.length}} {{ t("folders. Load older messages to continue. Some messages can appear in several provider folders.") }}</p>
           <button v-if="errors.length" type="button" class="text-button" :disabled="loading" @click="reload">{{ t("Retry messages") }}</button>
           <MailSelectionActions :selection="selectedReferences" :folders="selectionFolders" :folders-by-account="Object.fromEntries(Object.entries(folders).map(([id,page])=>[id,page.folders]))" :scope="`${filter}:${folder}:${mailbox.view}:${mailbox.searchScope}`" @changed="actionsChanged" />
-          <ul v-if="rows.length" class="inbox-messages" :aria-label="t('Messages')"><li v-for="row in rows" :key="rowKey(row)" :class="accountColor(mailbox.display.colors[row.accountID])"><label class="message-select"><input v-model="checked" type="checkbox" :value="rowKey(row)" :aria-label="t('Select {0}', {'0': row.subject || 'message'})" :disabled="checked.length>=50&&!checked.includes(rowKey(row))"></label><button type="button" class="message-row" :class="{ unread: !row.seen, selected: isSelected(row) }" :aria-pressed="isSelected(row)" @click="openRow(row)"><span class="message-row-top"><strong><SearchHighlight :text="sender(row)" :terms="[mailbox.search,mailbox.senderFilter]" /></strong><time :datetime="row.date">{{ shortDate(row.date) }}</time></span><span class="message-row-subject"><span v-if="row.flagged" :aria-label="t('Starred')">★ </span><span v-if="row.answered" :aria-label="t('Answered')">↩ </span><SearchHighlight :text="row.subject || '(No subject)'" :terms="[mailbox.search,mailbox.subjectFilter]" /></span><span v-if="!filter || mailbox.searchScope==='all'" class="message-account">{{ mailbox.accounts.find(account => account.id === row.accountID)?.name }}<template v-if="row.folder"> / {{row.folder}}</template></span></button></li></ul>
+          <ul v-if="rows.length" class="inbox-messages" :aria-label="t('Messages')">
+            <li v-for="row in rows" :key="rowKey(row)" :class="accountColor(mailbox.display.colors[row.accountID])">
+              <label class="message-select"><input v-model="checked" type="checkbox" :value="rowKey(row)" :aria-label="t('Select {0}', {'0': row.subject || 'message'})" :disabled="checked.length>=50&&!checked.includes(rowKey(row))"></label>
+              <button type="button" class="message-row" :class="{ unread: !row.seen, selected: isSelected(row) }" :aria-pressed="isSelected(row)" @click="openRow(row)">
+                <span class="message-avatar" aria-hidden="true">{{ senderInitial(row) }}</span>
+                <span class="message-row-top"><strong><SearchHighlight :text="sender(row)" :terms="[mailbox.search,mailbox.senderFilter]" /></strong><time :datetime="row.date">{{ shortDate(row.date) }}</time></span>
+                <span class="message-row-subject"><span v-if="row.flagged" class="message-star" :aria-label="t('Starred')">★ </span><span v-if="row.answered" :aria-label="t('Answered')">↩ </span><SearchHighlight :text="row.subject || '(No subject)'" :terms="[mailbox.search,mailbox.subjectFilter]" /></span>
+                <span v-if="!filter || mailbox.searchScope==='all'" class="message-account">{{ mailbox.accounts.find(account => account.id === row.accountID)?.name }}<template v-if="row.folder"> / {{row.folder}}</template></span>
+              </button>
+            </li>
+          </ul>
           <div v-else-if="!loading" class="empty-mail" role="status"><span class="empty-icon"><AppIcon :name="mailbox.filtering ? 'search' : 'inbox'" :size="30" /></span><h2>{{ errors.length ? t("Could not load messages") : mailbox.filtering ? t("No matching messages") : t("No messages") }}</h2><p>{{ mailbox.filtering ? t("Try another search or adjust your filters.") : mailbox.accounts.length ? t("Refresh or choose another folder.") : t("Add a mailbox in Settings to receive email.") }}</p></div>
           <div v-if="hasMore || (rows.length && loading)" class="inbox-pagination"><button type="button" class="secondary" :disabled="loading" @click="loadMore()">{{ loading ? t("Loading…") : t("Load older messages") }}</button></div>
         </section>
-        <article ref="readerPane" class="reader" :aria-label="t('Message reader')"><MessageOrganization v-if="selected&&message" :reference="selected" @snoozed="closeMessage" /><MessageReader v-if="selected" :reference="selected" :message="message" :loading="reading" :error="readError" :downloading="downloading" :marking="marking" :deleting="deleting" :in-trash="selectedFolderRole === 'trash'" :trash-disabled="trashDisabled" @close="closeMessage" @retry="retry" @download="download" @action="startAction" @toggle-seen="toggleSeen" @trash="removeMessage" /><div v-else class="empty-mail"><span class="empty-icon"><AppIcon name="mail" :size="30" /></span><h2>{{ t("No message selected") }}</h2><p>{{ t("Choose a message from the list to read it.") }}</p></div></article>
+        <article ref="readerPane" class="reader" :aria-label="t('Message reader')">
+          <MessageReader v-if="selected" :reference="selected" :message="message" :loading="reading" :error="readError" :downloading="downloading" :marking="marking" :deleting="deleting" :in-trash="selectedFolderRole === 'trash'" :trash-disabled="trashDisabled" @close="closeMessage" @retry="retry" @download="download" @action="startAction" @toggle-seen="toggleSeen" @trash="removeMessage">
+            <template #organization><MessageOrganization v-if="message" :reference="selected" @snoozed="closeMessage" /></template>
+          </MessageReader>
+          <div v-else class="empty-mail reader-empty"><span class="empty-icon"><AppIcon name="mail" :size="32" /></span><h2>{{ t("No message selected") }}</h2><p>{{ t("Choose a message from the list to read it.") }}</p></div>
+        </article>
       </div>
     </main>
   </div>

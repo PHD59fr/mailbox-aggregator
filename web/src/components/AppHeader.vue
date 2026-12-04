@@ -29,8 +29,11 @@ async function toggleFilters() { mailbox.filtersOpen = !mailbox.filtersOpen; awa
     </div>
   </aside>
   <header class="app-header">
-    <div class="header-context"><RouterLink class="brand" to="/mail">{{ t("Mailbox") }} <span>{{ t("Aggregator") }}</span></RouterLink><div class="breadcrumb"><span>{{ t("Workspace") }}</span><AppIcon name="chevron" :size="12" /><strong>{{ t(pageName) }}</strong></div></div>
+    <div class="header-context">
+      <RouterLink class="brand" to="/mail"><span class="brand-symbol"><AppIcon name="mail" :size="19" /></span>{{ t("Mailbox") }} <span>{{ t("Aggregator") }}</span></RouterLink>
+      <div class="breadcrumb"><AppIcon name="chevron" :size="12" /><strong>{{ t(pageName) }}</strong></div>
+    </div>
     <form class="mail-search" role="search" @submit.prevent="searchMail"><label class="search"><AppIcon name="search" :size="18" /><span class="sr-only">{{ t("Search mail") }}</span><input v-model="mailbox.search" type="search" maxlength="512" :placeholder="t('Search your mail')" :disabled="!session.unlocked"></label><button type="button" class="search-filter icon-button" :aria-label="t('Filter mail')" aria-controls="mail-filters" :aria-expanded="mailbox.filtersOpen" :class="{active:mailbox.filtering}" :disabled="!session.unlocked" @click="toggleFilters"><AppIcon name="filter" :size="18" /><span v-if="mailbox.filterCount" class="filter-count">{{ mailbox.filterCount }}</span></button></form>
-    <div class="header-actions"><span class="vault-status" :class="{ 'is-unlocked': session.unlocked }"><span></span>{{ session.unlocked ? t("Vault unlocked") : t("Vault locked") }}</span></div>
+    <div class="header-actions"><span class="vault-status" :class="{ 'is-unlocked': session.unlocked }"><AppIcon :name="session.unlocked ? 'shield' : 'lock'" :size="15" />{{ session.unlocked ? t("Vault unlocked") : t("Vault locked") }}</span></div>
   </header>
 </template>

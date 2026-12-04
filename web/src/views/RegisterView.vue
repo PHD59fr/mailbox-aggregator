@@ -8,6 +8,7 @@ import { HTTPS_REQUIRED_MESSAGE, requiresHTTPS } from '../crypto/secureContext'
 import { useSessionStore } from '../stores/session'
 import { useRouter } from 'vue-router'
 import AppIcon from '../components/AppIcon.vue'
+import AuthIllustration from '../components/AuthIllustration.vue'
 const login = ref(''); const password = ref(''); const confirmation = ref(''); const accepted = ref(false); const error = ref(''); const busy = ref(false)
 const session = useSessionStore(); const router = useRouter()
 const httpsRequired = requiresHTTPS()
@@ -42,6 +43,7 @@ async function submit() {
       <div class="brand large"><span class="brand-symbol"><AppIcon name="mail" :size="25" /></span>{{ t("Mailbox Aggregator") }}</div>
       <h1>{{ t("Your mail,") }}<br><span>{{ t("together.") }}</span></h1>
       <p>{{ t("Receive with IMAP, send with SMTP. Your connection settings are encrypted in your browser before they are stored.") }}</p>
+      <AuthIllustration />
     </section>
     <section class="auth-card">
       <div class="auth-form-icon"><AppIcon name="shield" :size="23" /></div>
