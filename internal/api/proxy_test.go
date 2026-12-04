@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,11 +98,68 @@ func TestProxySettingsAreScopedRevisionProtectedAndSecretFree(t *testing.T) {
 	if response := request("PUT", tokenA, viewA.CSRFToken, "*", body); response.Code != 409 {
 		t.Fatal("stale revision accepted")
 	}
+	second := target
+	second.ID = "second-mailbox"
+	input := map[string]any{"password": "separate-proxy-password-123", "mailboxes": []mailproxy.Target{target, second}}
+	multi, _ := json.Marshal(input)
+	if response := request("PUT", tokenA, viewA.CSRFToken, revision, multi); response.Code != 428 {
+		t.Fatal("mailbox list accepted without its provider collection revision")
+	}
+	input["accounts_revision"] = accountsRevision
+	input["password"] = "unexpected-new-password-123"
+	multi, _ = json.Marshal(input)
+	if response := request("PUT", tokenA, viewA.CSRFToken, revision, multi); response.Code != 400 || !strings.Contains(response.Body.String(), "PROXY_PASSWORD_MISMATCH") {
+		t.Fatal("updating permissions silently replaced the proxy password")
+	}
+	input["password"] = "separate-proxy-password-123"
+	multi, _ = json.Marshal(input)
+	if response := request("PUT", tokenA, viewA.CSRFToken, revision, multi); response.Code != 204 {
+		t.Fatalf("mailbox list was not saved: %d %s", response.Code, response.Body.String())
+	}
+	response = request("GET", tokenA, "", "", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &publicStatus); err != nil || !slices.Equal(publicStatus.IMAPIDs, []string{target.ID, second.ID}) {
+		t.Fatalf("saved mailbox IDs missing from response: %v", err)
+	}
+	revision = response.Header().Get("X-Resource-Revision")
+	proxy.Config.IMAPProxyEnabled = false
+	_, smtpRevision, err := f.store.ReadUserFile(idA, "smtp.enc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sender := mailproxy.Target{ID: "sending-address", Host: target.Host, Port: 465, Security: "tls", Username: target.Username, Password: target.Password, SenderEmail: "sender@example.test"}
+	updateSMTP, _ := json.Marshal(map[string]any{"password": "separate-proxy-password-123", "senders": []mailproxy.Target{sender}, "smtp_revision": smtpRevision})
+	response = request("PUT", tokenA, viewA.CSRFToken, revision, updateSMTP)
+	if response.Code != 204 {
+		t.Fatalf("SMTP update while IMAP is suspended: %d %s", response.Code, response.Body.String())
+	}
+	revision = response.Header().Get("X-Resource-Revision")
+	proxy.Config.IMAPProxyEnabled = true
+	status, _, err = proxy.Status(idA)
+	if err != nil || status.Stale || !slices.Equal(status.IMAPIDs, []string{target.ID, second.ID}) || !slices.Equal(status.SMTPIDs, []string{sender.ID}) {
+		t.Fatalf("IMAP access lost during SMTP update: %+v, %v", status, err)
+	}
+	pause := []byte(`{"password":"separate-proxy-password-123"}`)
+	response = request("PUT", tokenA, viewA.CSRFToken, revision, pause)
+	if response.Code != 204 {
+		t.Fatal("could not disable both protocols while keeping their password")
+	}
+	revision = response.Header().Get("X-Resource-Revision")
+	if status, _, err := proxy.Status(idA); err != nil || status.IMAPID != "" || !status.PasswordSet {
+		t.Fatal("disabling both protocols did not keep their password")
+	}
+	input["replace_password"] = true
+	input["password"] = "explicit-new-password-123"
+	multi, _ = json.Marshal(input)
+	response = request("PUT", tokenA, viewA.CSRFToken, revision, multi)
+	if response.Code != 204 {
+		t.Fatal("explicit password replacement failed")
+	}
+	revision = response.Header().Get("X-Resource-Revision")
 	if response := request("DELETE", tokenA, viewA.CSRFToken, revision, nil); response.Code != 204 {
 		t.Fatal("revocation failed")
 	}
 	status, _, err = proxy.Status(idA)
-	if err != nil || status.IMAPID != "" {
+	if err != nil || status.IMAPID != "" || len(status.IMAPIDs) != 0 || status.PasswordSet {
 		t.Fatal("proxy not disabled")
 	}
 }

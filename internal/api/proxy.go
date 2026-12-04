@@ -32,33 +32,37 @@ func (h *handlers) saveProxySettings(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Password string `json:"password"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"current_password"`
+		ReplacePassword bool   `json:"replace_password"`
 		mailproxy.Targets
 	}
 	if c.ShouldBindJSON(&input) != nil {
 		respondError(c, 400, "INVALID_INPUT", "Invalid proxy settings.")
 		return
 	}
-	maxSenders := h.deps.Config.MaxAccounts
-	if maxSenders <= 0 {
-		maxSenders = 20
+	limit := h.deps.Config.MaxAccounts
+	if limit <= 0 {
+		limit = 20
 	}
-	if len(input.Senders) > maxSenders {
+	mailboxes, senders := input.Receiving(), input.Sending()
+	if (input.IMAP != nil && len(input.Mailboxes) > 0) || (input.SMTP != nil && len(input.Senders) > 0) {
+		respondError(c, 400, "INVALID_INPUT", "Invalid proxy settings.")
+		return
+	}
+	if len(mailboxes) > limit {
+		respondError(c, 400, "INVALID_INPUT", "Too many mailboxes.")
+		return
+	}
+	if len(senders) > limit {
 		respondError(c, 400, "INVALID_INPUT", "Too many sender addresses.")
 		return
 	}
-	if (input.IMAP != nil && input.AccountsRevision == "") || ((input.SMTP != nil || len(input.Senders) > 0) && input.SMTPRevision == "") {
+	if (len(mailboxes) > 0 && input.AccountsRevision == "") || (len(senders) > 0 && input.SMTPRevision == "") {
 		respondError(c, 428, "REVISION_REQUIRED", "Reload provider identities before configuring client access.")
 		return
 	}
-	targets := []*mailproxy.Target{input.IMAP, input.SMTP}
-	for i := range input.Senders {
-		targets = append(targets, &input.Senders[i])
-	}
-	for _, target := range targets {
-		if target == nil {
-			continue
-		}
+	for _, target := range append(mailboxes, senders...) {
 		if target.ID == "" || target.Username == "" || len(target.Username) > 512 || len(target.Password) < 1 || len(target.Password) > 4096 || strings.ContainsAny(target.Username+target.Password, "\x00\r\n") || (target.Security != "tls" && target.Security != "starttls") {
 			respondError(c, 400, "INVALID_INPUT", "Choose a saved identity with a valid password and TLS configuration.")
 			return
@@ -68,7 +72,7 @@ func (h *handlers) saveProxySettings(c *gin.Context) {
 			return
 		}
 	}
-	h.writeProxy(c, input.Password, input.Targets)
+	h.writeProxy(c, input.Password, input.Targets, false, input.ReplacePassword, input.CurrentPassword)
 }
 
 func (h *handlers) disableProxy(c *gin.Context) {
@@ -76,20 +80,31 @@ func (h *handlers) disableProxy(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
-	h.writeProxy(c, "", mailproxy.Targets{})
+	h.writeProxy(c, "", mailproxy.Targets{}, true, false, "")
 }
 
-func (h *handlers) writeProxy(c *gin.Context, password string, targets mailproxy.Targets) {
+func (h *handlers) writeProxy(c *gin.Context, password string, targets mailproxy.Targets, revoke, replacePassword bool, currentPassword string) {
 	c.Header("Cache-Control", "no-store")
 	expected := strings.TrimSpace(c.GetHeader("If-Match"))
 	if expected == "" {
 		respondError(c, 428, "REVISION_REQUIRED", "Reload proxy settings before saving.")
 		return
 	}
-	revision, err := h.deps.Proxy.Save(mustSession(c).UserID, password, targets, expected, mustSession(c).AuthRevision)
+	session := mustSession(c)
+	var revision string
+	var err error
+	if revoke {
+		revision, err = h.deps.Proxy.Save(session.UserID, "", mailproxy.Targets{}, expected, session.AuthRevision)
+	} else {
+		revision, err = h.deps.Proxy.SaveAccess(session.UserID, password, targets, expected, replacePassword, currentPassword, session.AuthRevision)
+	}
 	if err != nil {
 		if errors.Is(err, filestore.ErrConflict) {
 			fileError(c, err)
+			return
+		}
+		if errors.Is(err, mailproxy.ErrProxyPassword) {
+			respondError(c, 400, "PROXY_PASSWORD_MISMATCH", "Enter your current proxy password to update access.")
 			return
 		}
 		respondError(c, 400, "PROXY_SAVE_FAILED", "Could not save proxy settings. Use a dedicated password of at least 16 characters and available identities.")

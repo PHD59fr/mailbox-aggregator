@@ -11,6 +11,7 @@ import (
 	"crypto/x509"
 	"encoding/base64"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -21,6 +22,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,14 +94,20 @@ func proxyFixture(t *testing.T) (*Service, uuid.UUID, *tls.Config) {
 	return s, id, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "proxy.example.test", RootCAs: roots, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 }
 
-func imapProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security string) Target {
+func imapProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security, subject string) Target {
+	t.Helper()
+	target, _, _ := startIMAPProvider(t, s, tlsConfig, security, subject)
+	return target
+}
+
+func startIMAPProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security, subject string) (Target, *imapmemserver.User, func()) {
 	t.Helper()
 	memory := imapmemserver.New()
 	u := imapmemserver.NewUser("provider-user", "provider-imap-secret")
 	if err := u.Create("INBOX", nil); err != nil {
 		t.Fatal(err)
 	}
-	message := "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: Proxy reader\r\n\r\nHello through the proxy\r\n"
+	message := "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: " + subject + "\r\n\r\nHello through the proxy\r\n"
 	if _, err := u.Append("INBOX", strings.NewReader(message), &imap.AppendOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -118,8 +126,9 @@ func imapProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security stri
 		served = tls.NewListener(listener, tlsConfig)
 	}
 	go func() { _ = server.Serve(served) }()
-	t.Cleanup(func() { _ = server.Close(); _ = served.Close() })
-	return Target{ID: "inbox", Host: "127.0.0.1", Port: port, Security: security, Username: "provider-user", Password: "provider-imap-secret"}
+	stop := sync.OnceFunc(func() { _ = server.Close(); _ = served.Close() })
+	t.Cleanup(stop)
+	return Target{ID: "inbox", Host: "127.0.0.1", Port: port, Security: security, Username: "provider-user", Password: "provider-imap-secret"}, u, stop
 }
 
 func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security string) (Target, <-chan string) {
@@ -221,7 +230,7 @@ func TestGatewaysReadAndSendWithExternalClients(t *testing.T) {
 			s, id, options := proxyFixture(t)
 			var logs logBuffer
 			s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			imapTarget := imapProvider(t, s, options, security)
+			imapTarget := imapProvider(t, s, options, security, "Proxy reader")
 			smtpTarget, messages := smtpProvider(t, s, options, security)
 			if _, err := s.Save(id, testPassword, Targets{IMAP: &imapTarget, SMTP: &smtpTarget}, "*"); err != nil {
 				t.Fatal(err)
@@ -229,7 +238,7 @@ func TestGatewaysReadAndSendWithExternalClients(t *testing.T) {
 			if err := s.Start(); err != nil {
 				t.Fatal(err)
 			}
-			// Real IMAP client over TLS, then provider CAPABILITY, SELECT and FETCH.
+			// Real IMAP client over TLS, then CAPABILITY, SELECT and FETCH.
 			client, err := imapclient.DialTLS(s.listeners[0].Addr().String(), &imapclient.Options{TLSConfig: options})
 			if err != nil {
 				t.Fatal(err)
@@ -240,7 +249,7 @@ func TestGatewaysReadAndSendWithExternalClients(t *testing.T) {
 			}
 			caps, err := client.Capability().Wait()
 			if err != nil || !caps.Has(imap.CapIdle) {
-				t.Fatalf("upstream capabilities missing: %v", err)
+				t.Fatalf("gateway capabilities missing: %v", err)
 			}
 			selected, err := client.Select("INBOX", nil).Wait()
 			if err != nil || selected.NumMessages != 1 {
@@ -383,6 +392,276 @@ func TestProxyEncryptionIsolationRotationAndVaultChanges(t *testing.T) {
 	}
 }
 
+func TestIMAPRoutesSelectedMailboxesAndKeepsTheOriginalLogin(t *testing.T) {
+	s, id, options := proxyFixture(t)
+	work, workUser, _ := startIMAPProvider(t, s, options, "tls", "Work message")
+	personal, personalUser, stopPersonal := startIMAPProvider(t, s, options, "starttls", "Personal message")
+	work.ID, personal.ID = "work", "personal"
+
+	revision, err := s.Save(id, testPassword, Targets{IMAP: &work}, "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(id, testPassword, Targets{Mailboxes: []Target{work, work}}, revision); err == nil {
+		t.Fatal("duplicate mailboxes were accepted")
+	}
+	revision, err = s.Save(id, testPassword, Targets{Mailboxes: []Target{work, personal}}, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, err := s.Status(id); err != nil || status.IMAPID != "work" || !slices.Equal(status.IMAPIDs, []string{"work", "personal"}) {
+		t.Fatalf("unexpected mailbox status: %+v, %v", status, err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	address := s.listeners[0].Addr().String()
+	client, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Authenticate(sasl.NewPlainClient("", "alice@example.test", testPassword)); err != nil {
+		t.Fatal(err)
+	}
+	personalInbox := imapRouteName(personal) + "/INBOX"
+	folders, err := client.List("", "*", nil).Collect()
+	if err != nil || !slices.ContainsFunc(folders, func(folder *imap.ListData) bool { return folder.Mailbox == personalInbox }) {
+		t.Fatalf("personal inbox not listed: %v", err)
+	}
+	for _, name := range []string{"Subscribed & café", "Unsubscribed"} {
+		if err := workUser.Create(name, nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := workUser.Subscribe("Subscribed & café"); err != nil {
+		t.Fatal(err)
+	}
+	subscribed, err := client.List("", imapRouteName(work)+"/*", &imap.ListOptions{SelectSubscribed: true}).Collect()
+	if err != nil || len(subscribed) != 1 || subscribed[0].Mailbox != imapRouteName(work)+"/Subscribed & café" {
+		t.Fatalf("legacy subscriptions: %v, %v", subscribed, err)
+	}
+	for _, route := range []struct{ folder, subject string }{
+		{"INBOX", "Work message"},
+		{personalInbox, "Personal message"},
+	} {
+		selected, err := client.Select(route.folder, nil).Wait()
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, err := client.Status(route.folder, &imap.StatusOptions{UIDValidity: true}).Wait()
+		if err != nil || status.UIDValidity != selected.UIDValidity {
+			t.Fatalf("inconsistent UIDVALIDITY for %q: %v", route.folder, err)
+		}
+		messages, err := client.Fetch(imap.SeqSetNum(1), &imap.FetchOptions{Envelope: true, BodySection: []*imap.FetchItemBodySection{{Peek: true}}}).Collect()
+		if err != nil || len(messages) != 1 || messages[0].Envelope.Subject != route.subject || !bytes.Contains(messages[0].BodySection[0].Bytes, []byte("Hello through the proxy")) {
+			t.Fatalf("wrong mailbox: %v", err)
+		}
+		matches, err := client.Search(&imap.SearchCriteria{Header: []imap.SearchCriteriaHeaderField{{Key: "Subject", Value: route.subject}}}, nil).Wait()
+		if err != nil || !slices.Equal(matches.AllSeqNums(), []uint32{1}) {
+			t.Fatalf("search did not query %q: %v", route.folder, err)
+		}
+	}
+	if _, err := client.Copy(imap.SeqSetNum(1), "INBOX").Wait(); err == nil {
+		t.Fatal("cross-provider COPY was accepted")
+	}
+	personalArchive := imapRouteName(personal) + "/Archives/2026"
+	if err := client.Create(personalArchive, nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.Copy(imap.SeqSetNum(1), personalArchive).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	data, err := client.Select(personalArchive, nil).Wait()
+	if err != nil || data.NumMessages != 1 {
+		t.Fatalf("copy did not reach the selected provider: %v", err)
+	}
+	if _, err := client.Select(personalInbox, nil).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	idle, err := client.Idle()
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	// The provider can enter IDLE after the gateway acknowledges the client.
+	for client.Mailbox().NumMessages == 1 && time.Now().Before(deadline) {
+		if _, err := personalUser.Append("INBOX", strings.NewReader("Subject: New mail\r\n\r\nIDLE check\r\n"), &imap.AppendOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if client.Mailbox().NumMessages <= 1 {
+		t.Fatal("mail arriving at the selected provider did not reach the idling client")
+	}
+	if err := idle.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := idle.Wait(); err != nil {
+		t.Fatal(err)
+	}
+	workInbox := imapRouteName(work) + "/INBOX"
+	initial, err := client.Select(workInbox, nil).Wait()
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopPersonal()
+	if _, err := client.List("", "*", nil).Collect(); err == nil {
+		t.Fatal("an incomplete listing reported success")
+	}
+	folders, err = client.List(imapRouteName(work), "%", nil).Collect()
+	if err != nil || !slices.ContainsFunc(folders, func(folder *imap.ListData) bool { return folder.Mailbox == workInbox }) {
+		t.Fatalf("healthy account could not list its folders: %v", err)
+	}
+	folders, err = client.List("", workInbox, nil).Collect()
+	if err != nil || len(folders) != 1 || folders[0].Mailbox != workInbox {
+		t.Fatalf("healthy account could not list its exact inbox: %v", err)
+	}
+	if _, err := client.Select(workInbox, nil).Wait(); err != nil {
+		t.Fatalf("healthy account could not open its inbox: %v", err)
+	}
+	revision, err = s.SaveAccess(id, testPassword, Targets{Mailboxes: []Target{work}}, revision, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-client.Closed():
+	case <-time.After(time.Second):
+		t.Fatal("changing the selected mailboxes left the old session connected")
+	}
+	if _, target, _, err := s.unlock("alice@example.test", testPassword, "imap"); err != nil || len(target.routes) != 1 || target.ID != work.ID {
+		t.Fatal("the unchanged login and password did not pick up the new permissions")
+	}
+	single, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer single.Close()
+	if err := single.Login("alice@example.test", testPassword).Wait(); err != nil {
+		t.Fatal(err)
+	}
+	folders, err = single.List("", "*", nil).Collect()
+	if err != nil || !slices.ContainsFunc(folders, func(folder *imap.ListData) bool { return folder.Mailbox == workInbox }) ||
+		slices.ContainsFunc(folders, func(folder *imap.ListData) bool { return strings.HasPrefix(folder.Mailbox, imapRouteName(personal)) }) {
+		t.Fatalf("folder paths changed after removing an account: %v", err)
+	}
+	after, err := single.Select(workInbox, nil).Wait()
+	if err != nil || initial.UIDValidity != after.UIDValidity {
+		t.Fatalf("UIDVALIDITY changed after removing an account: %v", err)
+	}
+	legacy, err := imapclient.DialTLS(address, &imapclient.Options{TLSConfig: options})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer legacy.Close()
+	if err := legacy.Login("alice@example.test/personal", testPassword).Wait(); err == nil {
+		t.Fatal("mailbox-suffixed login still authenticated")
+	}
+}
+
+func TestIMAPListReturnsHealthyFoldersWhileAnotherProviderWaits(t *testing.T) {
+	s, id, tlsConfig := proxyFixture(t)
+	healthy := imapProvider(t, s, tlsConfig, "tls", "Healthy")
+	stalled, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stalled.Close()
+	slow := healthy
+	slow.ID, slow.Port = "slow", uint16(stalled.Addr().(*net.TCPAddr).Port)
+	s.Policy.AllowedPorts[slow.Port] = struct{}{}
+	accepted := make(chan net.Conn, 1)
+	go func() {
+		conn, err := stalled.Accept()
+		if err == nil {
+			accepted <- conn
+		}
+	}()
+	if _, err := s.Save(id, testPassword, Targets{Mailboxes: []Target{slow, healthy}}, "*"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	client, err := imapclient.DialTLS(s.listeners[0].Addr().String(), &imapclient.Options{TLSConfig: tlsConfig})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer client.Close()
+	if err := client.Login("alice@example.test", testPassword).Wait(); err != nil {
+		t.Fatal(err)
+	}
+
+	list := client.List("", "*", nil)
+	found := make(chan struct{})
+	done := make(chan error, 1)
+	go func() {
+		for folder := list.Next(); folder != nil; folder = list.Next() {
+			if folder.Mailbox == imapRouteName(healthy)+"/INBOX" {
+				close(found)
+			}
+		}
+		done <- list.Close()
+	}()
+	timer := time.NewTimer(5 * time.Second)
+	defer timer.Stop()
+	select {
+	case conn := <-accepted:
+		defer conn.Close()
+		select {
+		case <-found:
+		case <-timer.C:
+			t.Fatal("healthy folders were blocked by the first provider")
+		}
+		_ = conn.Close()
+	case <-timer.C:
+		t.Fatal("the slow provider was not contacted")
+	}
+	if err := <-done; err == nil {
+		t.Fatal("incomplete listing reported success")
+	}
+}
+
+func TestSaveAccessPreservesDisabledProtocol(t *testing.T) {
+	s, id, tlsConfig := proxyFixture(t)
+	first := imapProvider(t, s, tlsConfig, "tls", "First")
+	second := first
+	second.ID = "second"
+	sender := Target{ID: "sender", Host: "smtp.example.test", Port: 465, Security: "tls", Username: "user", Password: "secret", SenderEmail: "first@example.test"}
+	revision, err := s.SaveAccess(id, testPassword, Targets{Mailboxes: []Target{first, second}, Senders: []Target{sender}}, "*", false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Config.IMAPProxyEnabled = false
+	sender.SenderEmail = "second@example.test"
+	changed := Targets{Senders: []Target{sender}}
+	revision, err = s.SaveAccess(id, testPassword, changed, revision, false, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _, err := s.unlock("alice@example.test", testPassword, "smtp"); err != nil || got.SenderEmail != sender.SenderEmail {
+		t.Fatalf("SMTP update failed: %v", err)
+	}
+
+	s.Config.IMAPProxyEnabled = true
+	if _, got, _, err := s.unlock("alice@example.test", testPassword, "imap"); err != nil || len(got.routes) != 2 || got.routes[0].ID != first.ID || got.routes[1].ID != second.ID {
+		t.Fatalf("IMAP access did not survive SMTP update: %v", err)
+	}
+
+	s.Config.IMAPProxyEnabled = false
+	const newPassword = "a-rotated-proxy-password"
+	if _, err := s.SaveAccess(id, newPassword, changed, revision, true, ""); !errors.Is(err, ErrProxyPassword) {
+		t.Fatalf("rotation without current password: %v", err)
+	}
+	if _, err := s.SaveAccess(id, newPassword, changed, revision, true, testPassword); err != nil {
+		t.Fatal(err)
+	}
+	s.Config.IMAPProxyEnabled = true
+	if _, got, _, err := s.unlock("alice@example.test", newPassword, "imap"); err != nil || len(got.routes) != 2 {
+		t.Fatalf("IMAP access did not survive password rotation: %v", err)
+	}
+}
+
 func TestSMTPRoutesOnlyTheAuthenticatedUsersAddresses(t *testing.T) {
 	s, id, options := proxyFixture(t)
 	one, messagesOne := smtpProvider(t, s, options, "tls")
@@ -391,6 +670,9 @@ func TestSMTPRoutesOnlyTheAuthenticatedUsersAddresses(t *testing.T) {
 	two.ID, two.SenderEmail = "two", "alias@example.test"
 	if _, err := s.Save(id, testPassword, Targets{Senders: []Target{one, two}}, "*"); err != nil {
 		t.Fatal(err)
+	}
+	if status, _, err := s.Status(id); err != nil || !slices.Equal(status.SMTPIDs, []string{"one", "two"}) {
+		t.Fatalf("enabled senders did not persist: %+v, %v", status, err)
 	}
 	bob, err := s.Users.Register("bob@example.test", user.RegistrationFiles{Accounts: []byte(`{}`), SMTP: []byte(`{}`)})
 	if err != nil {
@@ -610,7 +892,7 @@ func TestProxyDisableAndAccountDeletionDisconnectClients(t *testing.T) {
 	for _, action := range []string{"disable", "delete", "invalidate"} {
 		t.Run(action, func(t *testing.T) {
 			s, id, options := proxyFixture(t)
-			target := imapProvider(t, s, options, "tls")
+			target := imapProvider(t, s, options, "tls", "Proxy reader")
 			revision, err := s.Save(id, testPassword, Targets{IMAP: &target}, "*")
 			if err != nil {
 				t.Fatal(err)

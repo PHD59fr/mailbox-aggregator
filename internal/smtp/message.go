@@ -84,7 +84,7 @@ func buildMessage(identity mailmodel.Identity, draft mailmodel.Draft, now time.T
 		return BuiltMessage{}, err
 	}
 	to, err := formatAddresses(draft.To)
-	if err != nil || len(to) == 0 && !allowEmpty {
+	if err != nil {
 		return BuiltMessage{}, errors.New("at least one valid recipient is required")
 	}
 	cc, err := formatAddresses(draft.CC)
@@ -101,6 +101,9 @@ func buildMessage(identity mailmodel.Identity, draft mailmodel.Draft, now time.T
 		}
 	}
 	recipients := envelopeRecipients(draft.To, draft.CC, draft.BCC)
+	if len(recipients) == 0 && !allowEmpty {
+		return BuiltMessage{}, errors.New("at least one valid recipient is required")
+	}
 	messageID, err := newMessageID(identity.Email)
 	if err != nil {
 		return BuiltMessage{}, err

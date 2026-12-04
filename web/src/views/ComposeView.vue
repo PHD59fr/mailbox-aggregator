@@ -16,7 +16,7 @@ import {inlineFiles,markInline} from '../api/inlineImage'
 import {recipientSuggestions,rememberAcceptedRecipients} from '../api/recipientHistory'
 import { listContacts,type Contact } from '../api/preferences'
 import { withSignature } from '../api/signatures'
-import { sendMessage, type SendResult } from '../api/messages'
+import { getSubmissionStatus, sendMessage, type SendResult } from '../api/messages'
 import { encodeAttachments, validateAttachments, type AttachmentFile, type AttachmentInput } from '../api/attachments'
 import { useSessionStore } from '../stores/session'
 import { useMailActions, type MailAction } from '../stores/mailActions'
@@ -30,6 +30,9 @@ const props = defineProps<{ smtpConfigID?: string }>()
 const session = useSessionStore()
 const router = useRouter()
 const mailActions = useMailActions()
+const submissionID = ref('')
+const submissionCheck = ref<'ready' | 'checking' | 'blocked' | 'unknown'>('ready')
+const remoteAccountChosen = ref(false)
 const remoteDraft=ref<MessageRef|null>(null);const remoteAccountID=ref('');const remoteSaving=ref(false);const remoteUnconfirmed=ref(false);const remoteStatus=ref('');const remoteDeleteConfirmed=ref(false)
 const action = ref<MailAction | null>(null)
 const original = ref<MessageRef | null>(null)
@@ -126,7 +129,7 @@ function draftInput(): DraftInput {
     smtpConfigID: selectedID.value || undefined,
     to: to.value, cc: cc.value, bcc: bcc.value, subject: subject.value,
     text: text.value, html: html.value, showCc: showCc.value, showBcc: showBcc.value,
-    remoteDraft:remoteDraft.value,remoteUnconfirmed:remoteUnconfirmed.value,selectedSentID: selectedSentID.value,signatureID:signatureID.value,signatureText:signatureText.value,
+    submissionID:submissionID.value || undefined,remoteAccountID:remoteAccountChosen.value ? remoteAccountID.value : undefined,remoteDraft:remoteDraft.value,remoteUnconfirmed:remoteUnconfirmed.value,selectedSentID: selectedSentID.value,signatureID:signatureID.value,signatureText:signatureText.value,
   }
 }
 
@@ -162,6 +165,7 @@ function resetDraftSession() {
 }
 
 function clearComposeState() {
+  submissionID.value = ''; submissionCheck.value = 'ready'; remoteAccountChosen.value = false
   action.value = null;remoteDraft.value=null;remoteAccountID.value='';remoteUnconfirmed.value=false;remoteStatus.value='';remoteDeleteConfirmed.value=false
   original.value = null
   inReplyTo.value = undefined
@@ -299,7 +303,10 @@ async function restoreDraft(version: number) {
     showCc.value = meta.showCc; showBcc.value = meta.showBcc
     if (meta.smtpConfigID && configs.value.some(config => config.id === meta.smtpConfigID)) selectedID.value = meta.smtpConfigID
     customHeaders.value={...meta.headers};signatureID.value=meta.signatureID||'';signatureText.value=meta.signatureText||''
-    remoteDraft.value=meta.remoteDraft||null;remoteUnconfirmed.value=meta.remoteUnconfirmed||false;remoteAccountID.value=meta.remoteDraft?.accountID||remoteAccountID.value
+    remoteDraft.value=meta.remoteDraft||null;remoteUnconfirmed.value=meta.remoteUnconfirmed||false;remoteAccountChosen.value = meta.remoteAccountID !== undefined || !!meta.remoteDraft
+    remoteAccountID.value = meta.remoteDraft?.accountID ?? meta.remoteAccountID ?? defaultDraftAccount()
+    submissionID.value = meta.submissionID || ''
+    if (submissionID.value) submissionCheck.value = 'blocked'
     const files = savedAttachments.map(draftAttachmentFile)
     draftAttachmentIDs = new WeakMap()
     attachments.value = files
@@ -363,7 +370,6 @@ async function loadIdentities() {
     }
     configs.value = saved
     accounts.value = Object.values(savedAccounts)
-    remoteAccountID.value=(accounts.value.find(item=>item.smtp_config_id===selectedID.value&&item.folder_mapping?.drafts!==null)||accounts.value.find(item=>item.folder_mapping?.drafts!==null))?.id||''
     void listContacts().then(async values=>{if(version===loadVersion&&session.unlocked)contacts.value=values
       try{const recent=await recipientSuggestions();if(version===loadVersion&&session.unlocked){const seen=new Set(values.map(c=>c.email.toLowerCase()));contacts.value=[...values,...recent.filter(r=>!seen.has(r.email.toLowerCase())).map(r=>({id:`recent:${r.email}`,name:r.name||'Recent recipient',email:r.email}))]}}catch{/* Suggestions are optional. */}
     }).catch(()=>{})
@@ -383,6 +389,7 @@ async function loadIdentities() {
         const draft = actionDraft(pending.action, pending.message, [...saved.map(config => config.sender_email || ''), ...(pending.ownEmails || [])])
         to.value = draft.to; cc.value = draft.cc; showCc.value = !!draft.cc; subject.value = draft.subject; text.value = draft.text; html.value = draft.html; inReplyTo.value = draft.in_reply_to; references.value = draft.references || []
         if(pending.action==='draft'){
+          remoteAccountChosen.value = true
           customHeaders.value={...pending.message.headers};remoteDraft.value={...pending.reference};remoteAccountID.value=pending.reference.accountID;signatureID.value='';signatureText.value='';bcc.value=draft.bcc||'';showBcc.value=!!bcc.value
           const owner=saved.find(item=>pending.message.from.some(address=>item.sender_email?.toLowerCase()===address.email.toLowerCase()));if(owner)selectedID.value=owner.id
         }
@@ -410,6 +417,7 @@ async function loadIdentities() {
       queueDraftSave()
     } else {
       await restoreDraft(version)
+      if (submissionID.value && version === loadVersion) void checkSubmission()
     }
   } catch (value) {
     if (version === loadVersion && session.unlocked) error.value = value instanceof Error ? value.message : 'Failed to load sender addresses.'
@@ -423,11 +431,18 @@ watch([() => session.unlocked, () => props.smtpConfigID], () => {
   void loadIdentities()
 }, { immediate: true })
 watch(() => session.sentDraftID, () => { void discardSentDraft() })
-watch(selectedID, () => { password.value = '';if(!applyingDraft){signatureID.value=selected.value?.default_signature_id||'';chooseSignature()} },{flush:'sync'})
+function defaultDraftAccount() {
+  return accounts.value.find(item => item.smtp_config_id === selectedID.value && item.folder_mapping?.drafts !== null)?.id || ''
+}
+watch(selectedID, () => {
+  password.value = ''
+  if (!remoteAccountChosen.value && !remoteDraft.value) remoteAccountID.value = defaultDraftAccount()
+  if (!applyingDraft) { signatureID.value = selected.value?.default_signature_id || ''; chooseSignature() }
+}, { flush: 'sync' })
 watch([
   () => action.value, () => original.value, () => inReplyTo.value, () => references.value, () => selectedID.value,
   () => to.value, () => cc.value, () => bcc.value, () => showCc.value, () => showBcc.value,
-  ()=>JSON.stringify(customHeaders.value),() => subject.value, () => text.value, () => html.value, () => selectedSentID.value,()=>signatureID.value,()=>signatureText.value,()=>remoteDraft.value,()=>remoteUnconfirmed.value,
+  ()=>JSON.stringify(customHeaders.value),() => subject.value, () => text.value, () => html.value, () => selectedSentID.value,()=>signatureID.value,()=>signatureText.value,()=>remoteDraft.value,()=>remoteUnconfirmed.value,()=>remoteAccountID.value,()=>remoteAccountChosen.value,
 ], () => queueDraftSave(), { deep: true })
 
 function handleBeforeUnload(event: { preventDefault(): void; returnValue: string }) {
@@ -460,6 +475,7 @@ onUnmounted(() => {
   clearComposeState()
 })
 
+const hasRecipient = computed(() => [to.value, cc.value, bcc.value].some(field => addresses(field).length > 0))
 const outgoingBcc = () => {const result=addresses(bcc.value);const automatic=selected.value?.auto_bcc;if(automatic&&!result.some(item=>item.email.toLowerCase()===automatic.toLowerCase()))result.push({email:automatic});return result}
 const addresses = (value: string) => value.split(',').map(email => email.trim()).filter(Boolean).map(email => ({ email }))
 
@@ -531,14 +547,47 @@ function deliveryNotice(result?: SendResult): { message: string; kind: 'success'
   return { message: result?.sent_copy?.status === 'saved' ? 'Message sent. Copy saved in Sent.' : 'Message sent.', kind: 'success' }
 }
 
+async function checkSubmission() {
+  const id = submissionID.value
+  const version = loadVersion
+  if (!id || !session.unlocked || submissionCheck.value === 'checking') return
+  const active = () => version === loadVersion && session.unlocked && submissionID.value === id
+  submissionCheck.value = 'checking'
+  try {
+    const { status } = await getSubmissionStatus(id)
+    if (!active()) return
+    if (status === 'sent') {
+      await discardDraft()
+      session.showNotice('The SMTP server accepted this message.')
+    } else if (status === 'failed') {
+      submissionID.value = ''
+      submissionCheck.value = 'ready'
+      error.value = 'The provider rejected the previous attempt. You can try sending again.'
+      await saveDraft()
+    } else {
+      submissionCheck.value = status === 'missing' ? 'ready' : status === 'unknown' ? 'unknown' : 'blocked'
+    }
+  } catch {
+    if (active()) submissionCheck.value = 'blocked'
+  }
+}
+
+async function startNewSubmission() {
+  if (submissionCheck.value !== 'unknown') return
+  submissionID.value = ''
+  submissionCheck.value = 'ready'
+  error.value = ''
+  await saveDraft()
+}
+
 async function submit() {
-  if (sending.value || remoteSaving.value || submissionPending.value || !selected.value || forwardIncomplete.value || !bodyValid.value) return
+  if (sending.value || remoteSaving.value || submissionPending.value || submissionCheck.value !== 'ready' || !selected.value || forwardIncomplete.value || !bodyValid.value || !hasRecipient.value) return
   sending.value = true
   error.value = ''
   const version = loadVersion
   // Keep the session even if this component is unmounted while SMTP is
   // running, so an accepted message can still delete its encrypted draft.
-  const draft = draftSession
+  const draft = ensureDraftSession()
   const draftID = draft?.id || ''
   if (draftID) session.pendingDraftIDs.push(draftID)
   const savedRemote=remoteDraft.value?{...remoteDraft.value}:null
@@ -549,11 +598,14 @@ async function submit() {
     if (text.value.length > 1048576 || html.value.length > 2097152) throw new Error('The message body is too large. Please shorten it before sending.')
     const files = await encodeAttachments(attachments.value)
     if (version !== loadVersion || !session.unlocked) return
+    submissionID.value ||= `${Math.floor(Date.now() / 1000)}-${globalThis.crypto.randomUUID()}`
+    await saveDraft()
+    if (version !== loadVersion || !session.unlocked) return
     const acceptedRecipients=[...addresses(to.value),...addresses(cc.value)]
     const copy=selectedSentID.value ? {sent_account_id:selectedSentID.value} : {}
     const result=action.value === 'redirect' && original.value
-      ? await redirectMessage(original.value,{ smtp_config_id: selectedID.value, to: addresses(to.value), cc: addresses(cc.value), bcc: outgoingBcc(),...copy },password.value,sendController.signal)
-      : await sendMessage({ smtp_config_id: selectedID.value, to: addresses(to.value), cc: addresses(cc.value), bcc: outgoingBcc(), subject: subject.value,...(Object.keys(headersInput()).length?{headers:headersInput()}:{}), ...withSignature(text.value,html.value,signatureText.value), attachments: files, ...(inReplyTo.value ? { in_reply_to: inReplyTo.value } : {}),...(references.value.length?{references:references.value}:{}),...copy }, password.value)
+      ? await redirectMessage(original.value,{ attempt_id: submissionID.value, smtp_config_id: selectedID.value, to: addresses(to.value), cc: addresses(cc.value), bcc: outgoingBcc(),...copy },password.value,sendController.signal)
+      : await sendMessage({ attempt_id: submissionID.value, smtp_config_id: selectedID.value, to: addresses(to.value), cc: addresses(cc.value), bcc: outgoingBcc(), subject: subject.value,...(Object.keys(headersInput()).length?{headers:headersInput()}:{}), ...withSignature(text.value,html.value,signatureText.value), attachments: files, ...(inReplyTo.value ? { in_reply_to: inReplyTo.value } : {}),...(references.value.length?{references:references.value}:{}),...copy }, password.value)
 
     // The SMTP server accepted the message. Even if the vault locked or the
     // composer was replaced meanwhile, the outcome is final and the encrypted
@@ -569,6 +621,7 @@ async function submit() {
     if (!unmounted && version === loadVersion) {
       applyingDraft = true
       try {
+        submissionID.value = ''; submissionCheck.value = 'ready'
         to.value = ''; cc.value = ''; bcc.value = ''; customHeaders.value={};subject.value = ''; text.value = ''; html.value = '';signatureID.value='';signatureText.value=''
         inlineImages.value={};imageGeneration++;attachments.value = []
         draftAttachmentIDs = new WeakMap()
@@ -585,7 +638,10 @@ async function submit() {
   } catch (value) {
     const message = value instanceof Error ? value.message : 'The message could not be sent.'
     if (!ownsSession()) return
-    if (!unmounted && version === loadVersion && session.unlocked) error.value = message
+    if (!unmounted && version === loadVersion && session.unlocked) {
+      error.value = message
+      if (submissionID.value) await checkSubmission()
+    }
     else session.deferNotice(t("Delivery was not confirmed. {0} Your encrypted draft was kept.", {"0": message}), 'warning')
   } finally {
     if (ownsSession()) session.pendingDraftIDs = session.pendingDraftIDs.filter(id => id !== draftID)
@@ -604,17 +660,22 @@ async function submit() {
       <p v-if="draftRestored" class="compose-draft-restored" role="status"><span>{{ t("Draft restored from encrypted browser storage.") }}</span><button type="button" class="text-button" @click="discardDraft">{{ t("Discard draft") }}</button></p>
       <p v-if="loading">{{ t("Loading sender addresses…") }}</p>
       <p v-if="error" class="error" role="alert">{{ t(error) }}</p>
+      <p v-if="submissionCheck !== 'ready'" role="status">
+        {{ submissionCheck === 'checking' ? t("Checking sending status…") : t("Delivery could not be confirmed. Check your SMTP provider before sending again.") }}
+        <button v-if="submissionCheck !== 'checking'" type="button" class="text-button" @click="checkSubmission">{{ t("Check sending status") }}</button>
+        <button v-if="submissionCheck === 'unknown'" type="button" class="text-button" @click="startNewSubmission">{{ t("I checked my provider. Allow a new attempt") }}</button>
+      </p>
       <p v-if="draftError" class="error compose-draft-error" role="alert">{{ t(draftError) }} <button type="button" class="text-button" @click="saveDraft">{{ t("Retry saving the draft") }}</button></p>
       <p v-if="sentCopyError" class="quiet" role="status">{{ t(sentCopyError) }}</p>
       <p v-if="forwardIncomplete && !loading" class="error">{{ t("Not all original attachments could be included. Go back and retry, or") }} <button type="button" class="text-button" @click="forwardIncomplete = false; error = ''">{{ t("continue without the remaining attachments") }}</button>.</p>
       <form v-if="!loading && configs.length" class="compose-sheet" :aria-label="t('New message')" @dragover="($event.dataTransfer?.types.includes('Files')) && $event.preventDefault()" @drop="dropFiles" @submit.prevent="submit">
         <p v-if="submissionPending" role="status">{{ t("This message is still being sent. Editing resumes if sending fails.") }}</p>
-        <fieldset :disabled="sending || submissionPending || remoteSaving">
+        <fieldset :disabled="sending || submissionPending || remoteSaving || submissionCheck !== 'ready'">
           <datalist id="compose-contacts"><option v-for="contact in contacts" :key="contact.id" :value="contact.email">{{contact.name}}</option></datalist>
           <div class="compose-fields">
             <div class="compose-row"><label for="compose-from">{{ t("From") }}</label><select id="compose-from" v-model="selectedID" required><option v-for="config in configs" :key="config.id" :value="config.id">{{ config.name }} / {{ config.sender_email || t('Sender address missing') }}</option></select></div>
             <div v-if="selected && !selected.password && !selected.oauth" class="compose-row"><label for="compose-password">{{ t("SMTP password") }}</label><input id="compose-password" v-model="password" type="password" required autocomplete="off"></div>
-            <div class="compose-row"><label for="compose-to">{{ t("To") }}</label><input id="compose-to" v-model="to" list="compose-contacts" type="email" multiple required spellcheck="false" autocapitalize="off" :placeholder="t('Recipients')" autofocus><button type="button" class="icon-button recipient-picker" :aria-label="t('Choose contacts for To')" :title="t('Choose contacts')" @click="contactTarget = 'to'"><AppIcon name="contacts" :size="18" /></button><div v-if="!showCc || !showBcc" class="recipient-toggles"><button v-if="!showCc" type="button" class="recipient-toggle" aria-controls="compose-cc" :aria-expanded="showCc" @click="showCc = true">{{ t("Cc") }}</button><button v-if="!showBcc" type="button" class="recipient-toggle" aria-controls="compose-bcc" :aria-expanded="showBcc" @click="showBcc = true">{{ t("Bcc") }}</button></div></div>
+            <div class="compose-row"><label for="compose-to">{{ t("To") }}</label><input id="compose-to" v-model="to" list="compose-contacts" type="email" multiple spellcheck="false" autocapitalize="off" :placeholder="t('Recipients')" autofocus><button type="button" class="icon-button recipient-picker" :aria-label="t('Choose contacts for To')" :title="t('Choose contacts')" @click="contactTarget = 'to'"><AppIcon name="contacts" :size="18" /></button><div v-if="!showCc || !showBcc" class="recipient-toggles"><button v-if="!showCc" type="button" class="recipient-toggle" aria-controls="compose-cc" :aria-expanded="showCc" @click="showCc = true">{{ t("Cc") }}</button><button v-if="!showBcc" type="button" class="recipient-toggle" aria-controls="compose-bcc" :aria-expanded="showBcc" @click="showBcc = true">{{ t("Bcc") }}</button></div></div>
             <div v-if="showCc" class="compose-row"><label for="compose-cc">{{ t("Cc") }}</label><input id="compose-cc" v-model="cc" list="compose-contacts" type="email" multiple spellcheck="false" autocapitalize="off" :placeholder="t('Copy recipients')"><button type="button" class="icon-button recipient-picker" :aria-label="t('Choose contacts for Cc')" :title="t('Choose contacts')" @click="contactTarget = 'cc'"><AppIcon name="contacts" :size="18" /></button><button type="button" class="icon-button" :aria-label="t('Remove Cc')" @click="showCc = false; cc = ''"><AppIcon name="close" :size="16" /></button></div>
             <div v-if="showBcc" class="compose-row"><label for="compose-bcc">{{ t("Bcc") }}</label><input id="compose-bcc" v-model="bcc" list="compose-contacts" type="email" multiple spellcheck="false" autocapitalize="off" :placeholder="t('Hidden recipients')"><button type="button" class="icon-button recipient-picker" :aria-label="t('Choose contacts for Bcc')" :title="t('Choose contacts')" @click="contactTarget = 'bcc'"><AppIcon name="contacts" :size="18" /></button><button type="button" class="icon-button" :aria-label="t('Remove Bcc')" @click="showBcc = false; bcc = ''"><AppIcon name="close" :size="16" /></button></div>
             <div class="compose-row compose-subject"><label for="compose-subject">{{ t("Subject") }}</label><input id="compose-subject" v-model="subject" maxlength="998" :placeholder="t('Add a subject')"></div>
@@ -637,7 +698,7 @@ async function submit() {
             <li v-for="(file, index) in attachments" :key="index"><AppIcon name="paperclip" :size="17" /><span class="attachment-name">{{ file.name }}</span><span class="attachment-size">{{ fileSize(file.size) }}</span><button type="button" class="icon-button" :aria-label="t('Remove attachment {0}', {'0': file.name})" @click="removeAttachment(index)"><AppIcon name="close" :size="15" /></button></li>
           </ul>
           <div v-if="action!=='redirect'" class="remote-draft-tools">
-            <label>{{ t("Remote Drafts mailbox") }}<select v-model="remoteAccountID" @change="remoteDraft=null;remoteStatus='The previous remote copy, if any, was kept.'"><option value="">{{ t("None") }}</option><option v-for="account in accounts.filter(item=>item.folder_mapping?.drafts!==null)" :key="account.id" :value="account.id">{{account.name}}</option></select></label>
+            <label>{{ t("Remote Drafts mailbox") }}<select v-model="remoteAccountID" @change="remoteAccountChosen=true;remoteDraft=null;remoteStatus='The previous remote copy, if any, was kept.'"><option value="">{{ t("None") }}</option><option v-for="account in accounts.filter(item=>item.folder_mapping?.drafts!==null)" :key="account.id" :value="account.id">{{account.name}}</option></select></label>
             <button type="button" class="secondary" :disabled="!remoteAccountID||forwardIncomplete||!bodyValid||remoteUnconfirmed" @click="saveProviderDraft">{{remoteSaving?t("Saving…"):t("Save to IMAP Drafts")}}</button>
             <p v-if="!remoteAccountID" class="quiet">{{ t("Remote saving requires an IMAP account and an existing Drafts folder. The encrypted browser draft remains available on this browser.") }}</p>
             <p v-if="remoteStatus" role="status">{{t(remoteStatus)}}</p>
@@ -645,7 +706,7 @@ async function submit() {
             <details v-if="remoteDraft"><summary>{{ t("Delete remote draft") }}</summary><label><input v-model="remoteDeleteConfirmed" type="checkbox">{{ t("Permanently delete this remote draft; keep the current editor contents") }}</label><button type="button" :disabled="!remoteDeleteConfirmed" @click="deleteProviderDraft">{{ t("Delete remote draft") }}</button></details>
           </div>
           <footer class="compose-toolbar">
-            <button type="submit" class="primary compose-send" :disabled="!selected?.sender_email || forwardIncomplete || !bodyValid"><AppIcon name="send" :size="17" />{{ sending ? t("Sending…") : t("Send") }}</button>
+            <button type="submit" class="primary compose-send" :disabled="!selected?.sender_email || forwardIncomplete || !bodyValid || submissionCheck !== 'ready' || !hasRecipient"><AppIcon name="send" :size="17" />{{ sending ? t("Sending…") : t("Send") }}</button>
 
             <input ref="fileInput" type="file" multiple hidden :aria-label="t('Choose attachments')" @change="addFiles">
             <button v-if="action!=='redirect'" type="button" class="secondary" :disabled="sending||remoteSaving||submissionPending" @click="inlineInput?.click()">{{ t("Insert inline image (PNG/JPEG)") }}</button><input ref="inlineInput" type="file" accept="image/png,image/jpeg" hidden :aria-label="t('Choose inline image')" @change="addInline">

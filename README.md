@@ -359,18 +359,22 @@ addresses remain configured separately with `APP_LISTEN_ADDR`,
 `IMAP_PROXY_LISTEN_ADDR` and `SMTP_PROXY_LISTEN_ADDR`; DNS and the web HTTPS
 reverse proxy are configured outside the application.
 
-In **Settings → Mail client access**, enable the services you want, select a
-receiving mailbox and either one or all of your sending identities, and generate
-a **dedicated proxy password**. In your mail client, use each displayed hostname,
-your Mailbox Aggregator login and this password, with **IMAP 993 / SSL/TLS** and
-**SMTP 465 / SSL/TLS**. SMTP chooses the provider from the envelope sender; the
-envelope and message author must match an address enabled in your own account.
-Other users' addresses and unknown senders are rejected.
+In **Settings → Mail client access**, enable the services you want, select the
+receiving mailboxes and sending addresses you want to expose, and generate a
+**dedicated proxy password**. Use your usual Mailbox Aggregator login for one
+**IMAP 993 / SSL/TLS** account and for **SMTP 465 / SSL/TLS**. Both use the same
+dedicated password. All selected mailboxes appear under **Mailboxes**. The
+top-level Inbox opens the mailbox chosen under **Primary inbox**. If your
+client used a username ending in a mailbox identifier, update it to your
+usual login. SMTP chooses the provider from the envelope
+sender. The envelope sender and message author must match an address enabled
+in your account.
 
-Client access works while signed out of the web app and after restarts. Only
-the selected provider credentials have an additional password-encrypted copy;
-your main vault password and VMK are not supplied to these protocols. Disable
-access to disconnect clients, and save it again after changing provider settings.
+Client access works while signed out of the web app and after restarts. The
+proxy encrypts its copy of the selected provider credentials with the dedicated
+password.
+Enter your current proxy password to update the selected mailboxes and sending
+addresses. Use **Change proxy password** to replace it.
 See [Deployment](docs/DEPLOYMENT.md#optional-client-facing-imaps-and-smtps) for
 independent activation, certificate renewal and native configuration.
 

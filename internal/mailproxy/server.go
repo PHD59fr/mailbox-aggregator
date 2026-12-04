@@ -1,7 +1,6 @@
 package mailproxy
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -206,88 +205,42 @@ func (s *Service) authenticate(conn net.Conn, login, password, protocol string) 
 type upstream struct {
 	reader io.Reader
 	writer io.Writer
-	close  func() error
 	conn   net.Conn
 }
 
-func (s *Service) relay(raw, secure net.Conn, clientReader *bufio.Reader, id uuid.UUID, revision, protocol string, target Target, accept func() error) (resultErr error) {
-	defer s.gatewayOperation(protocol, "relay", raw).Result(&resultErr)
+func (s *Service) trackIMAP(raw net.Conn, id uuid.UUID, revision string) (context.Context, func(), error) {
 	lifetime := s.Config.SessionMaxLifetime
 	if lifetime <= 0 {
 		lifetime = 12 * time.Hour
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), lifetime)
-	defer cancel()
-	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
-	defer stop()
-	if s.Operations != nil {
-		defer s.Operations.Track(id, cancel)()
-	}
 	s.mu.Lock()
 	value, current, err := s.read(id)
-	if s.closed || err != nil || current != revision || !s.Users.IsActive(id) || !s.current(id, protocol, value) || len(s.byUser[id]) >= 16 {
+	if s.closed || err != nil || current != revision || !s.Users.IsActive(id) || !s.current(id, "imap", value) || len(s.byUser[id]) >= 16 {
 		s.mu.Unlock()
-		return ErrAuthentication
+		cancel()
+		return nil, nil, ErrAuthentication
 	}
 	if s.byUser[id] == nil {
 		s.byUser[id] = make(map[net.Conn]context.CancelFunc)
 	}
 	s.byUser[id][raw] = cancel
 	s.mu.Unlock()
-	defer func() { s.mu.Lock(); delete(s.byUser[id], raw); s.mu.Unlock() }()
-	dialCtx, dialCancel := context.WithTimeout(ctx, 20*time.Second)
-	remote, err := s.connectIMAP(dialCtx, target)
-	dialCancel()
-	if err != nil {
-		return errors.New("upstream mail connection failed")
+	stop := context.AfterFunc(ctx, func() { _ = raw.Close() })
+	untrack := func() {}
+	if s.Operations != nil {
+		untrack = s.Operations.Track(id, cancel)
 	}
-	defer remote.close()
-	stopRemote := context.AfterFunc(ctx, func() { _ = remote.close() })
-	defer stopRemote()
-	if ctx.Err() != nil || !s.Users.IsActive(id) {
-		return ErrAuthentication
-	}
-	if err = accept(); err != nil {
-		return err
-	}
-	active := s.gatewayOperation(protocol, "relay", raw)
-	active.Outcome = "started"
-	active.End(nil)
-	_ = secure.SetDeadline(time.Time{})
-	done := make(chan struct{})
-	go func() {
-		defer close(done)
-		_, _ = io.Copy(deadlineWriter{remote.writer, remote.conn}, deadlineReader{clientReader, secure})
-		_ = remote.close()
-	}()
-	_, _ = io.Copy(deadlineWriter{secure, secure}, deadlineReader{remote.reader, remote.conn})
-	_ = raw.Close()
-	_ = remote.close()
-	<-done
-	return nil
+	return ctx, func() {
+		stop()
+		cancel()
+		untrack()
+		s.mu.Lock()
+		delete(s.byUser[id], raw)
+		s.mu.Unlock()
+	}, nil
 }
 
 func (s *Service) tlsConfig(host string) *tls.Config {
 	return &tls.Config{ServerName: host, MinVersion: tls.VersionTLS12, RootCAs: s.RootCAs}
-}
-
-// Deadlines are renewed on traffic. IMAP clients renew IDLE within 29 minutes.
-type deadlineReader struct {
-	io.Reader
-	conn net.Conn
-}
-
-func (r deadlineReader) Read(p []byte) (int, error) {
-	_ = r.conn.SetReadDeadline(time.Now().Add(30 * time.Minute))
-	return r.Reader.Read(p)
-}
-
-type deadlineWriter struct {
-	io.Writer
-	conn net.Conn
-}
-
-func (w deadlineWriter) Write(p []byte) (int, error) {
-	_ = w.conn.SetWriteDeadline(time.Now().Add(2 * time.Minute))
-	return w.Writer.Write(p)
 }

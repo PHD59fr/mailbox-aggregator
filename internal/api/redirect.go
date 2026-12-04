@@ -17,8 +17,9 @@ func (h *handlers) redirectMessage(c *gin.Context) {
 		return
 	}
 	var input struct {
+		Attempt      string         `json:"attempt_id" binding:"max=60"`
 		SMTPConfigID string         `json:"smtp_config_id" binding:"required,max=128"`
-		To           []mail.Address `json:"to" binding:"required,min=1,max=100"`
+		To           []mail.Address `json:"to" binding:"max=100"`
 		CC           []mail.Address `json:"cc" binding:"max=100"`
 		BCC          []mail.Address `json:"bcc" binding:"max=100"`
 		SentCopy     *sentCopyInput `json:"sent_copy"`
@@ -56,15 +57,21 @@ func (h *handlers) redirectMessage(c *gin.Context) {
 			h.readError(c, ctx.Err())
 			return
 		}
+		if !h.claimSubmission(c, input.Attempt) {
+			return
+		}
 		err = h.deps.Sender.Send(ctx, smtp.Configuration{Host: config.Host, Port: config.Port, Security: config.Security, Username: config.Username, Password: config.Secret, OAuthToken: config.OAuthToken}, message)
 		if errors.Is(err, smtp.ErrSubmissionUnknown) {
+			h.recordSubmission(c, input.Attempt, submission{Status: "unknown"})
 			respondError(c, 502, "SMTP_OUTCOME_UNKNOWN", "Delivery could not be confirmed. Check your provider before redirecting again.")
 			return
 		}
 		if err != nil {
+			h.recordSubmission(c, input.Attempt, submission{Status: "failed"})
 			respondError(c, 502, "SMTP_SEND_FAILED", "The SMTP provider could not redirect this message. It may reject the preserved original From address.")
 			return
 		}
+		h.recordSubmission(c, input.Attempt, submission{Status: "sent", MessageID: message.MessageID})
 		response := gin.H{"status": "sent", "message_id": message.MessageID}
 		if input.SentCopy != nil {
 			response["sent_copy"] = h.saveSentCopy(c, ctx, input.SentCopy, message, input.BCC, accounts)

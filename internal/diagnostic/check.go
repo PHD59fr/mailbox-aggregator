@@ -206,7 +206,7 @@ func Check(root, externalSetup string, maxBytes int64) (Report, error) {
 				SMTP                    string `json:"smtp_config_id"`
 				Salt, Nonce, Ciphertext []byte
 			}
-			if json.Unmarshal(data, &proxy) != nil || proxy.Version != 1 {
+			if json.Unmarshal(data, &proxy) != nil || (proxy.Version != 1 && proxy.Version != 2) {
 				return report, errors.New("invalid backed-up gateway record")
 			}
 			if proxy.IMAP != "" || proxy.SMTP != "" || len(proxy.Ciphertext) > 0 {

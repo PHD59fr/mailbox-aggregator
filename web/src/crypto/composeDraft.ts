@@ -33,6 +33,8 @@ export interface DraftMeta {
   signatureText?: string
   remoteDraft?:MessageRef|null
   remoteUnconfirmed?:boolean
+  remoteAccountID?: string
+  submissionID?: string
   savedAt: number
 }
 
@@ -56,6 +58,8 @@ export interface DraftInput {
   signatureText?: string
   remoteDraft?:MessageRef|null
   remoteUnconfirmed?:boolean
+  remoteAccountID?: string
+  submissionID?: string
 }
 
 export interface DraftAttachment {
@@ -93,7 +97,7 @@ function metaFrom(input: DraftInput): DraftMeta {
     ...(input.smtpConfigID ? { smtpConfigID: input.smtpConfigID } : {}),
     to: input.to, cc: input.cc, bcc: input.bcc, subject: input.subject,
     text: input.text, html: input.html, showCc: input.showCc, showBcc: input.showBcc,
-    selectedSentID: input.selectedSentID, signatureID:input.signatureID,signatureText:input.signatureText,remoteDraft:input.remoteDraft,remoteUnconfirmed:input.remoteUnconfirmed,savedAt: Date.now(),
+    selectedSentID: input.selectedSentID, signatureID:input.signatureID,signatureText:input.signatureText,remoteDraft:input.remoteDraft,remoteUnconfirmed:input.remoteUnconfirmed,remoteAccountID:input.remoteAccountID,submissionID:input.submissionID,savedAt: Date.now(),
   }
 }
 
@@ -114,6 +118,8 @@ function validMeta(value: unknown): value is DraftMeta {
     (meta.inReplyTo === undefined || typeof meta.inReplyTo === 'string') &&
     (meta.smtpConfigID === undefined || typeof meta.smtpConfigID === 'string') &&
     (meta.remoteDraft===undefined||meta.remoteDraft===null||typeof meta.remoteDraft==='object'&&typeof meta.remoteDraft.accountID==='string'&&typeof meta.remoteDraft.uid==='number'&&typeof meta.remoteDraft.validity==='number') &&
+    (meta.remoteAccountID === undefined || typeof meta.remoteAccountID === 'string') &&
+    (meta.submissionID === undefined || typeof meta.submissionID === 'string' && meta.submissionID.length <= 60) &&
     (meta.remoteUnconfirmed===undefined||typeof meta.remoteUnconfirmed==='boolean') &&
     (meta.signatureID===undefined||typeof meta.signatureID==='string') &&
     (meta.signatureText===undefined||typeof meta.signatureText==='string') &&

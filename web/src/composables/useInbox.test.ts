@@ -37,6 +37,26 @@ describe('inbox and reader state', () => {
     expect(listMessages).not.toHaveBeenCalled();expect(inbox.rows.value[0]).toMatchObject({uid:1,folder:'Archive',validity:7})
     useSessionStore().lockLocal();organization.clear();await flushPromises();expect(inbox.rows.value).toEqual([]);wrapper.unmount()
   })
+  it('paginates recently visited messages by visit date before requesting their UIDs', async () => {
+    const organization = useMailOrganization()
+    for (let uid = 1; uid <= 51; uid++) {
+      const reference = { accountID: 'work', validity: 7, uid }
+      organization.data.entries[messageKey(reference)] = { reference, tags: [], visitedAt: 100 - uid }
+    }
+    organization.loaded = true
+    vi.mocked(listMessageReferences).mockImplementation(async (_account, _folder, _validity, ids) => ({
+      messages: ids.map(uid => ({ ...row, uid })), uid_validity: 7, next_before: 0, total: ids.length,
+    }))
+    const wrapper = mount(Inbox)
+    await flushPromises()
+    inbox.chooseView('recent')
+    await flushPromises()
+    expect(inbox.rows.value.map(row => row.uid)).toEqual(Array.from({ length: 50 }, (_, index) => index + 1))
+    await inbox.loadMore()
+    expect(inbox.rows.value[50]?.uid).toBe(51)
+    wrapper.unmount()
+  })
+
   it('hides a snoozed reference only in its source and releases it on the local clock',async()=>{
     vi.useFakeTimers();const wrapper=mount(Inbox);await flushPromises()
     const reference={accountID:'work',validity:7,uid:50},organization=useMailOrganization()

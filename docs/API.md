@@ -24,6 +24,13 @@ corresponding `IMAP_PROXY_HOSTNAME` / `SMTP_PROXY_HOSTNAME` is unset. The legacy
 when configured. These are public connection details; provider credentials remain
 absent from the response.
 
+`PUT /proxy` accepts `mailboxes` for IMAP and `senders` for SMTP, with
+the current encrypted provider collection revisions. `GET /proxy` returns
+the saved selections as `imap_account_ids` and `smtp_config_ids`. The first
+IMAP target accepts the usual login, and each selected mailbox can be addressed
+as `<login>/<URL-encoded-mailbox-id>`. Legacy `imap` and `smtp` single-target
+requests and saved records remain supported.
+
 Implemented routes are health/readiness, session inspection/lock/logout,
 self-deletion, SMTP submission, IMAP monitoring/folders/message reading, opaque vault metadata/file GET/PUT, and grouped encrypted configuration import. Vault updates require the
 quoted revision from GET in `If-Match`; a stale value returns 409. Read

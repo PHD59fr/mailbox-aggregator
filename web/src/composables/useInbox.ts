@@ -20,6 +20,10 @@ export function useInbox() {
   const referenceView=computed(()=>!filter.value&&['tagged','snoozed','recent'].includes(mailbox.view))
   const marks=computed(()=>Object.values(organization.data.entries).filter(mark=>mailbox.accounts.some(account=>account.id===mark.reference.accountID)&&
     (mailbox.view==='tagged'?mark.tags.length>0&&(!mailbox.tagFilter||mark.tags.includes(mailbox.tagFilter)):mailbox.view==='snoozed'?(mark.snoozedUntil||0)>clock.value:mailbox.view==='recent'?!!mark.visitedAt:false)))
+  const recent = computed(() => mailbox.view === 'recent' && referenceView.value)
+  const orderedMarks = computed(() => recent.value
+    ? [...marks.value].sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0) || b.reference.uid - a.reference.uid)
+    : marks.value)
   const pages = ref<Record<string, PageState>>({})
   const filter = ref('')
   const folder = ref('INBOX')
@@ -34,7 +38,7 @@ export function useInbox() {
   let reloadTimer: ReturnType<typeof setTimeout> | undefined
   const retries = new Map<string, { timer: ReturnType<typeof setTimeout>; attempt: number }>()
   let loadedScope = ''
-  const scopeStamp = () => JSON.stringify([mailbox.view, mailbox.searchScope, sources.value,mailbox.display.windowDays||0,mailbox.display.windowLimit||0,referenceView.value?marks.value.map(mark=>mark.reference.uid):[],mailbox.tagFilter])
+  const scopeStamp = () => JSON.stringify([mailbox.view, mailbox.searchScope, sources.value,mailbox.display.windowDays||0,mailbox.display.windowLimit||0,referenceView.value ? orderedMarks.value.map(mark => messageKey(mark.reference)) : [],mailbox.tagFilter])
   let activeLoads = 0
   const retryQueue: Array<() => void> = []
   function drainRetries() { while (activeLoads < 2 && retryQueue.length) retryQueue.shift()!() }
@@ -42,7 +46,7 @@ export function useInbox() {
   const visibleAccounts = computed(() => mailbox.accounts.filter(account => !filter.value || account.id === filter.value))
   const sourceSet = computed(() => {
     if (referenceView.value){
-      const sources=[...new Map(marks.value.map(mark=>{const ref=mark.reference,source={accountID:ref.accountID,folder:ref.folder||'INBOX',validity:ref.validity};return [sourceKey(source),source]})).values()]
+      const sources=[...new Map(orderedMarks.value.map(mark=>{const ref=mark.reference,source={accountID:ref.accountID,folder:ref.folder||'INBOX',validity:ref.validity};return [sourceKey(source),source]})).values()]
       return {sources:sources.slice(0,100),notices:sources.length>100?['This reference view is limited to 100 folders. Remove old references to see the rest.']:[]}
     }
     if (mailbox.searchScope === 'all' && mailbox.filtering) return combinedSources(mailbox.accounts, folderSync.folders.value, 'all')
@@ -88,7 +92,12 @@ export function useInbox() {
         ...(mailbox.starredFilter || mailbox.view === 'flagged' && !filter.value ? {flagged:'true' as const}:{}),
         ...(mailbox.recipientFilter.trim()?{to:mailbox.recipientFilter.trim()}:{}),...(mailbox.subjectFilter.trim()?{subject:mailbox.subjectFilter.trim()}:{}),
         ...([mailbox.sinceFilter,windowSince()].some(Boolean)?{since:[mailbox.sinceFilter,windowSince()].sort().slice(-1)[0]!}:{}),...(mailbox.untilFilter?{until:mailbox.untilFilter}:{})}
-      const ids=referenceView.value?marks.value.filter(mark=>mark.reference.accountID===accountID&&(mark.reference.folder||'INBOX')===sourceFolder&&mark.reference.validity===source.validity).map(mark=>mark.reference.uid).filter(uid=>!more||uid<previous!.next_before).sort((a,b)=>b-a):[]
+      const refs = referenceView.value ? orderedMarks.value.filter(({ reference }) =>
+        reference.accountID === accountID && (reference.folder || 'INBOX') === sourceFolder && reference.validity === source.validity) : []
+      const offset = more && recent.value ? previous!.next_before : 0
+      const ids = recent.value
+        ? refs.slice(offset).map(({ reference }) => reference.uid)
+        : refs.map(({ reference }) => reference.uid).filter(uid => !more || uid < previous!.next_before).sort((a, b) => b - a)
       const page = referenceView.value
         ? await listMessageReferences(accountID,sourceFolder,source.validity!,ids.slice(0,50),signal,filters)
         : mailbox.filtering || mailbox.view === 'unread' || mailbox.view === 'flagged' || windowSince()
@@ -96,7 +105,7 @@ export function useInbox() {
         : sourceFolder === 'INBOX'
         ? await listMessages(accountID,signal,more?previous!.next_before:0,more?previous!.uid_validity:0)
         : await listMessages(accountID,signal,more?previous!.next_before:0,more?previous!.uid_validity:0,sourceFolder)
-      if(referenceView.value)page.next_before=ids.length>50?ids[49]!:0
+      if (referenceView.value) page.next_before = ids.length > 50 ? (recent.value ? offset + 50 : ids[49]!) : 0
       if (signal.aborted) return
       if (more && previous && previous.uid_validity === page.uid_validity) {
         const seen = new Set(previous.messages.map(row => row.uid))

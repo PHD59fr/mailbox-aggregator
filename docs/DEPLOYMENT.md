@@ -211,11 +211,23 @@ peer address for the failed-authentication cooldown, so a TCP load balancer or N
 can make several clients share one IP; the HTTP `TRUSTED_PROXIES` setting and
 forwarded headers do not affect them.
 
-In **Settings → Mail client access**, each user selects one receiving mailbox
-and one or all of their SMTP sending addresses. They generate or enter a separate
-proxy password (at least 16 characters) and use their usual application login plus
-that password in the external client. The main OPAQUE login password is not a
-proxy login. For SMTP, the envelope sender selects the configured upstream, and
+In **Settings → Mail client access**, each user selects the receiving mailboxes
+and SMTP sending addresses to expose. They generate or enter a dedicated proxy
+password (at least 16 characters). Configure an IMAP account and SMTP
+submission in the external client using the usual application login and the
+same dedicated password. Every selected account appears under `Mailboxes`,
+grouped by provider login, with a suffix that distinguishes accounts sharing
+the same login. The top-level `INBOX` opens the mailbox chosen under **Primary inbox**.
+Use the folders under `Mailboxes` for paths that survive changes in selection
+order and display names. Clients upgrading from the previous folder layout may
+resynchronize and need updated folder subscriptions. If a provider is
+unavailable, direct access and scoped folder listings for healthy accounts still
+work. An incomplete listing reports an error so clients can retain cached folders.
+Server-side IMAP copying and
+renaming are scoped to one provider account. Update any external client
+username that includes a mailbox suffix to the usual application login.
+The envelope
+sender selects the configured upstream, and
 From/Sender headers must match it. Addresses from another application account,
 unknown addresses, ambiguous duplicate sender mappings, and a null envelope
 sender are refused. The gateway is an authenticated submission service.
@@ -226,8 +238,12 @@ and the source encrypted-collection revisions. It contains only the selected
 provider credentials, not the vault key. It remains usable while the browser is
 closed or locked and after process restart. Changing either provider collection
 closes existing proxy sessions; the affected protocol must be saved again in
-Settings before it can reconnect. Disabling access or changing its proxy password
-closes both services' sessions; deleting the user removes its record and closes
+Settings before it can reconnect. Updating permissions uses the current proxy
+password. Turning off both protocols in the settings preserves this password.
+If the administrator disables one protocol, editing the other preserves its
+saved access. Enter the current password when rotating it with a protocol suspended.
+The **Revoke proxy password** action clears all mail client permissions. Revoking or
+changing it closes both services' sessions. Deleting the user removes its record and closes
 its active sessions. Web lock/logout do not revoke this independently enabled
 access. Disabling access does not erase copies in older backups.
 

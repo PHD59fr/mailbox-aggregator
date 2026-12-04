@@ -8,6 +8,7 @@ import { activateCredentials } from './credentials'
 
 export interface MessageInput {
   headers?:Record<string,string>
+  attempt_id?: string
   smtp_config_id: string
   to: { email: string; name?: string }[]
   cc: { email: string; name?: string }[]
@@ -22,6 +23,10 @@ export interface MessageInput {
 }
 
 export interface SendResult { status: string; message_id: string; sent_copy?: {status: 'saved' | 'failed'; message?: string; account_id?: string} }
+export function getSubmissionStatus(id: string) {
+  return api<{ status: 'pending' | 'unknown' | 'sent' | 'failed' | 'missing' }>(`/messages/submissions/${encodeURIComponent(id)}`, { cache: 'no-store' })
+}
+
 export interface SentCopyInput {account_id:string;folder:string;exclude:string[]}
 
 export async function prepareSentCopy(accountID:string|undefined,smtpID:string,check:()=>void,signal?:AbortSignal):Promise<{input?:SentCopyInput;warning?:string}> {

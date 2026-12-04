@@ -25,7 +25,7 @@ import { useMailboxStore } from '../stores/mailboxes'
 import { reauthenticateWithOpaque } from '../crypto/auth'
 import { useSessionStore } from '../stores/session'
 import { useTheme } from '../stores/theme'
-import { exportUserData, importUserData } from '../composables/useImportExport'
+import { exportUserData, importUserData, maxBackupFileBytes } from '../composables/useImportExport'
 
 // Global browser APIs
 /* global File, Event, HTMLInputElement */
@@ -279,10 +279,16 @@ async function doImport() {
 
 function handleFileSelect(event: Event) {
   const input = event.target as HTMLInputElement
-  if (input.files && input.files[0]) {
-    importFile.value = input.files[0]
-    importError.value = ''
+  const file = input.files?.[0]
+  importFile.value = null
+  importError.value = ''
+  if (!file) return
+  if (file.size > maxBackupFileBytes) {
+    input.value = ''
+    importError.value = 'Configuration export is too large.'
+    return
   }
+  importFile.value = file
 }
 </script>
 

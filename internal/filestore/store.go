@@ -24,8 +24,8 @@ var (
 var allowedUserFiles = map[string]struct{}{
 	"auth.json": {}, "vault.json": {}, "config.enc": {}, "accounts.enc": {},
 	"identities.enc": {}, "smtp.enc": {}, "preferences.enc": {},
-	"proxy.json": {},
-	"mfa.json":   {},
+	"proxy.json": {}, "submissions.json": {},
+	"mfa.json": {},
 }
 
 type Store struct {

@@ -352,7 +352,7 @@ paths:
         '401': { $ref: '#/components/responses/Unauthenticated' }
     put:
       summary: Configure dedicated password-encrypted mail-client credentials for the current user
-      description: Server opt-in is required. Choose an IMAP target and either one SMTP target or a list of sender targets. A dedicated password of at least 16 bytes is required when enabling access. Source encrypted-file revisions must match. Replacing access closes existing proxy connections. Web lock/logout do not disable this independent access.
+      description: Server opt-in is required. Choose lists of IMAP mailboxes and SMTP sender targets. The legacy single-target fields remain accepted in place of their respective lists. A dedicated password of at least 16 bytes is required when enabling access. Source encrypted-file revisions must match. Replacing access closes existing proxy connections. Web lock/logout do not disable this independent access.
       security: [{ cookieAuth: [] }]
       parameters:
         - { $ref: '#/components/parameters/CSRF' }
@@ -1798,8 +1798,10 @@ components:
         web_url: { type: string, format: uri, description: Optional public web URL configured by APP_PUBLIC_URL }
         imap_port: { type: integer, const: 993 }
         smtp_port: { type: integer, const: 465 }
-        imap_account_id: { type: string }
+        imap_account_id: { type: string, description: First enabled mailbox which also accepts the usual IMAP login }
         smtp_config_id: { type: string, description: Empty when disabled; '*' denotes the user's enabled sender collection }
+        imap_account_ids: { type: array, items: { type: string }, description: Selected IMAP IDs in login order when saved as a list }
+        smtp_config_ids: { type: array, items: { type: string }, description: Exactly the SMTP IDs saved in the selected sender collection }
         needs_update: { type: boolean }
     MailProxyTarget:
       type: object
@@ -1817,9 +1819,10 @@ components:
       properties:
         password: { type: string, format: password, minLength: 16, maxLength: 1024, writeOnly: true }
         imap: { $ref: '#/components/schemas/MailProxyTarget' }
+        mailboxes: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/MailProxyTarget' }, description: Selected IMAP targets subject to the server account limit. Omit imap when using this list. }
         smtp: { $ref: '#/components/schemas/MailProxyTarget' }
-        senders: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/MailProxyTarget' } }
-        accounts_revision: { type: string, description: Current accounts.enc X-Resource-Revision (ETag on older servers), required with imap }
+        senders: { type: array, maxItems: 100, items: { $ref: '#/components/schemas/MailProxyTarget' }, description: Selected SMTP targets subject to the server account limit. Omit smtp when using this list. }
+        accounts_revision: { type: string, description: 'Current accounts.enc X-Resource-Revision (ETag on older servers), required with imap or mailboxes' }
         smtp_revision: { type: string, description: Current smtp.enc X-Resource-Revision (ETag on older servers), required with smtp or senders }
     RegisterStart:
       type: object

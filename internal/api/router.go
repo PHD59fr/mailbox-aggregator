@@ -127,6 +127,7 @@ func NewRouter(deps Dependencies) (*gin.Engine, error) {
 	protected.POST("/session/credentials", h.activateCredentials)
 	protected.DELETE("/session/credentials", h.lock)
 	protected.POST("/messages/send", h.sendMessage)
+	protected.GET("/messages/submissions/:attempt", h.submissionStatus)
 	protected.POST("/connections/test", newConnectionTestLimiter().middleware(), h.testConnection)
 	protected.GET("/proxy", h.proxySettings)
 	protected.PUT("/proxy", h.saveProxySettings)

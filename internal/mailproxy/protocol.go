@@ -110,11 +110,7 @@ func (s *Service) handleIMAP(raw, conn net.Conn) {
 			_ = reply(conn, "%s NO [AUTHENTICATIONFAILED] Authentication failed or temporarily limited", tag)
 			return
 		}
-		accepted := false
-		err = s.relay(raw, conn, reader, id, revision, "imap", target, func() error { accepted = true; return reply(conn, "%s OK Authentication completed", tag) })
-		if err != nil && !accepted {
-			_ = reply(conn, "%s NO [UNAVAILABLE] Mailbox unavailable; check proxy settings", tag)
-		}
+		s.serveIMAPMailboxes(raw, conn, reader, id, revision, tag, target.routes)
 		return
 	}
 }
@@ -282,7 +278,7 @@ func (s *Service) connectIMAP(ctx context.Context, target Target) (connection up
 	_ = conn.SetDeadline(time.Time{})
 	success = true
 	op.Stage = "ready"
-	return upstream{reader: reader, writer: conn, close: conn.Close, conn: raw}, nil
+	return upstream{reader: reader, writer: conn, conn: raw}, nil
 }
 
 func imapResult(reader *bufio.Reader, tag string) error {
