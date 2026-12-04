@@ -211,11 +211,13 @@ peer address for the failed-authentication cooldown, so a TCP load balancer or N
 can make several clients share one IP; the HTTP `TRUSTED_PROXIES` setting and
 forwarded headers do not affect them.
 
-In **Settings → Mail client access**, each user selects one receiving mailbox
-and one or all of their SMTP sending addresses. They generate or enter a separate
-proxy password (at least 16 characters) and use their usual application login plus
-that password in the external client. The main OPAQUE login password is not a
-proxy login. For SMTP, the envelope sender selects the configured upstream, and
+In **Settings → Mail client access**, each user selects the receiving mailboxes
+and SMTP sending addresses to expose. They generate or enter a dedicated proxy
+password (at least 16 characters). Add one account per receiving mailbox in the
+external client using the displayed IMAP username. The first mailbox also
+accepts the usual application login. For SMTP, use the usual application login
+with the dedicated proxy password for all selected identities. The envelope
+sender selects the configured upstream, and
 From/Sender headers must match it. Addresses from another application account,
 unknown addresses, ambiguous duplicate sender mappings, and a null envelope
 sender are refused. The gateway is an authenticated submission service.

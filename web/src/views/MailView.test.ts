@@ -16,6 +16,26 @@ beforeEach(()=>{
   vi.mocked(listMessages).mockResolvedValue({messages:[],uid_validity:7,next_before:0,total:0})
 })
 describe('mailbox navigation',()=>{
+  it('shows the year in the message list only for dates outside this year', async () => {
+    vi.useFakeTimers({toFake:['Date']})
+    vi.setSystemTime(new Date(2026, 11, 4, 12))
+    try {
+      useMailboxStore().accounts=[{id:'work',name:'Work',imap_host:'imap.test',imap_port:993,imap_security:'tls',imap_username:'me',is_default:true}]
+      const dates = [2025, 2026, 2027].map(year => new Date(year, 11, 3, 12).toISOString())
+      const messages = dates.map((date, index) => ({uid:index+1,subject:'Mail',from:[],to:[],cc:[],date,seen:true,size:100}))
+      vi.mocked(listMessages).mockResolvedValue({messages,uid_validity:7,next_before:0,total:messages.length})
+      const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:MailView}]})
+      await router.push('/');await router.isReady()
+      const wrapper=mount(MailView,{global:{plugins:[router],stubs:{AppHeader:true,MessageReader:true}}})
+      await flushPromises()
+      const label = (index: number) => wrapper.get(`.message-row time[datetime="${dates[index]}"]`).text()
+      expect(label(0)).toContain('2025')
+      expect(label(1)).not.toContain('2026')
+      expect(label(2)).toContain('2027')
+      wrapper.unmount()
+    } finally { vi.useRealTimers() }
+  })
+
   it('opens mail without profile forms and keeps search actions behind the filters',async()=>{
     const router=createRouter({history:createMemoryHistory(),routes:[{path:'/',component:MailView}]})
     await router.push('/');await router.isReady()

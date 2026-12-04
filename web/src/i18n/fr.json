@@ -1478,5 +1478,15 @@
   "{0} unsupported entries skipped.": "{0} entrées non prises en charge ignorées.",
   "More message actions": "Autres actions du message",
   "Add {0} to contacts": "Ajouter {0} aux contacts",
-  "Reply-To": "Répondre à"
+  "Reply-To": "Répondre à",
+  "Receiving mailboxes": "Boîtes de réception",
+  "Requires a saved IMAP login password.": "Nécessite un mot de passe de connexion IMAP enregistré.",
+  "Requires a saved SMTP password.": "Nécessite un mot de passe SMTP enregistré.",
+  "Select all compatible senders": "Sélectionner toutes les adresses compatibles",
+  "Select the sending addresses to keep enabled the next time you save.": "Sélectionnez les adresses d’envoi à conserver lors du prochain enregistrement.",
+  "Choose only one SMTP identity per sending address.": "Choisissez une seule identité SMTP par adresse d’envoi.",
+  "Add the selected addresses as sending identities in your mail client. They share the SMTP login. The From address selects the provider.": "Ajoutez les adresses sélectionnées comme identités d’envoi dans votre client de messagerie. Elles utilisent le même identifiant SMTP. L’adresse d’expédition détermine le fournisseur.",
+  "IMAP usernames": "Identifiants IMAP",
+  "Add one IMAP account per mailbox in your mail client. The first mailbox also accepts your usual login.": "Ajoutez un compte IMAP par boîte dans votre client de messagerie. La première boîte accepte aussi votre identifiant habituel.",
+  "Too many mailboxes.": "Trop de boîtes de réception."
 }

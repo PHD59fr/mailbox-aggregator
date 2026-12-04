@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -97,11 +98,28 @@ func TestProxySettingsAreScopedRevisionProtectedAndSecretFree(t *testing.T) {
 	if response := request("PUT", tokenA, viewA.CSRFToken, "*", body); response.Code != 409 {
 		t.Fatal("stale revision accepted")
 	}
+	second := target
+	second.ID = "second-mailbox"
+	input := map[string]any{"password": "separate-proxy-password-123", "mailboxes": []mailproxy.Target{target, second}}
+	multi, _ := json.Marshal(input)
+	if response := request("PUT", tokenA, viewA.CSRFToken, revision, multi); response.Code != 428 {
+		t.Fatal("mailbox list accepted without its provider collection revision")
+	}
+	input["accounts_revision"] = accountsRevision
+	multi, _ = json.Marshal(input)
+	if response := request("PUT", tokenA, viewA.CSRFToken, revision, multi); response.Code != 204 {
+		t.Fatalf("mailbox list was not saved: %d %s", response.Code, response.Body.String())
+	}
+	response = request("GET", tokenA, "", "", nil)
+	if err := json.Unmarshal(response.Body.Bytes(), &publicStatus); err != nil || !slices.Equal(publicStatus.IMAPIDs, []string{target.ID, second.ID}) {
+		t.Fatalf("saved mailbox IDs missing from response: %v", err)
+	}
+	revision = response.Header().Get("X-Resource-Revision")
 	if response := request("DELETE", tokenA, viewA.CSRFToken, revision, nil); response.Code != 204 {
 		t.Fatal("revocation failed")
 	}
 	status, _, err = proxy.Status(idA)
-	if err != nil || status.IMAPID != "" {
+	if err != nil || status.IMAPID != "" || len(status.IMAPIDs) != 0 {
 		t.Fatal("proxy not disabled")
 	}
 }

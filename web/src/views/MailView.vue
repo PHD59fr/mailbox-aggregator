@@ -99,7 +99,10 @@ function senderInitial(row: InboxRow) {
   const [initial] = (address?.name || address?.email || '').trim()
   return initial?.toLocaleUpperCase() || '–'
 }
-const shortDate = (date: string) => formatDate(date, {month:'short',day:'numeric'})
+function shortDate(date: string) {
+  const year = new Date(date).getFullYear() === new Date().getFullYear() ? undefined : 'numeric'
+  return formatDate(date, { month: 'short', day: 'numeric', year })
+}
 let keyboardIndex=-1
 function stepMessage(step:number){if(!rows.value.length)return;const index=selected.value?rows.value.findIndex(row=>rowKey(row)===messageKey(selected.value!)):keyboardIndex;keyboardIndex=Math.max(0,Math.min(rows.value.length-1,index+step));void openRow(rows.value[keyboardIndex]!)}
 async function starMessage(){if(!selected.value||!message.value)return;const reference={...selected.value},flagged=!message.value.flagged;try{await setMessageFlag(reference,'flagged',flagged,new globalThis.AbortController().signal);if(selected.value&&messageKey(selected.value)===messageKey(reference)&&message.value)message.value.flagged=flagged;mailbox.refresh()}catch(value){session.showNotice(value instanceof Error?value.message:'Could not update star.','warning')}}
