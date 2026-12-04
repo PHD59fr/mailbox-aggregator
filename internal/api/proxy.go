@@ -39,26 +39,28 @@ func (h *handlers) saveProxySettings(c *gin.Context) {
 		respondError(c, 400, "INVALID_INPUT", "Invalid proxy settings.")
 		return
 	}
-	maxSenders := h.deps.Config.MaxAccounts
-	if maxSenders <= 0 {
-		maxSenders = 20
+	limit := h.deps.Config.MaxAccounts
+	if limit <= 0 {
+		limit = 20
 	}
-	if len(input.Senders) > maxSenders {
+	mailboxes, senders := input.Receiving(), input.Sending()
+	if (input.IMAP != nil && len(input.Mailboxes) > 0) || (input.SMTP != nil && len(input.Senders) > 0) {
+		respondError(c, 400, "INVALID_INPUT", "Invalid proxy settings.")
+		return
+	}
+	if len(mailboxes) > limit {
+		respondError(c, 400, "INVALID_INPUT", "Too many mailboxes.")
+		return
+	}
+	if len(senders) > limit {
 		respondError(c, 400, "INVALID_INPUT", "Too many sender addresses.")
 		return
 	}
-	if (input.IMAP != nil && input.AccountsRevision == "") || ((input.SMTP != nil || len(input.Senders) > 0) && input.SMTPRevision == "") {
+	if (len(mailboxes) > 0 && input.AccountsRevision == "") || (len(senders) > 0 && input.SMTPRevision == "") {
 		respondError(c, 428, "REVISION_REQUIRED", "Reload provider identities before configuring client access.")
 		return
 	}
-	targets := []*mailproxy.Target{input.IMAP, input.SMTP}
-	for i := range input.Senders {
-		targets = append(targets, &input.Senders[i])
-	}
-	for _, target := range targets {
-		if target == nil {
-			continue
-		}
+	for _, target := range append(mailboxes, senders...) {
 		if target.ID == "" || target.Username == "" || len(target.Username) > 512 || len(target.Password) < 1 || len(target.Password) > 4096 || strings.ContainsAny(target.Username+target.Password, "\x00\r\n") || (target.Security != "tls" && target.Security != "starttls") {
 			respondError(c, 400, "INVALID_INPUT", "Choose a saved identity with a valid password and TLS configuration.")
 			return

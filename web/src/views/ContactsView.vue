@@ -202,7 +202,7 @@ onBeforeUnmount(clear)
 .contacts-privacy { margin: -4px 0 20px; }
 .contacts-layout { display: grid; grid-template-columns: 230px minmax(0, 1fr); align-items: start; gap: 18px; min-width: 0; }
 .contact-groups, .contact-directory { min-width: 0; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; }
-.contact-groups { padding: 14px 10px; }
+.contact-groups { padding: 14px 10px; background: var(--sidebar-panel); }
 .contact-groups header { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 0 5px 12px; }
 .contact-groups h2 { margin: 0; font-size: .88rem; }
 .contact-groups nav { display: grid; gap: 4px; }
@@ -210,7 +210,8 @@ onBeforeUnmount(clear)
 .contact-group-choice { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; min-height: 42px; padding: 9px; color: var(--ink); border: 1px solid transparent; border-radius: 9px; background: transparent; text-align: start; }
 .contact-group-choice span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: .8rem; }
 .contact-group-choice b { font-size: .7rem; font-weight: 400; color: var(--muted); }
-.contact-group-choice:hover, .contact-group-choice.active { background: var(--selected); border-color: var(--line); }
+.contact-group-choice:hover { background: var(--raised); }
+.contact-group-choice.active { color: var(--accent); background: var(--accent-soft); }
 .contact-group-edit { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 36px; flex-shrink: 0; padding: 0; border: 0; border-radius: 8px; color: var(--muted); background: transparent; }
 .contact-group-edit:hover { background: var(--raised); color: var(--ink); }
 .contact-directory > header { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; padding: 18px; border-bottom: 1px solid var(--line); }
@@ -221,7 +222,7 @@ onBeforeUnmount(clear)
 .contact-list { list-style: none; padding: 0; margin: 0; }
 .contact-list > li { display: grid; grid-template-columns: 40px minmax(0, 1fr) auto; align-items: center; gap: 14px; padding: 18px; border-bottom: 1px solid var(--line); }
 .contact-list > li:last-child { border-bottom: 0; }
-.contact-avatar { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--line); border-radius: 12px; color: var(--accent); background: var(--selected); font-weight: 600; }
+.contact-avatar { width: 40px; height: 40px; display: grid; place-items: center; border: 1px solid var(--accent-border); border-radius: 12px; color: var(--accent); background: var(--accent-soft); font-weight: 600; }
 .contact-details { display: grid; gap: 3px; min-width: 0; overflow-wrap: anywhere; }
 .contact-details > strong { font-size: .9rem; font-weight: 550; }
 .contact-details > span { color: var(--muted); font-size: .8rem; }

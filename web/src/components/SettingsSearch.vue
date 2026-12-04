@@ -22,3 +22,11 @@ const matches=computed(()=>query.value.trim()?sections.filter(section=>(section.
 function open(id:string){globalThis.document.getElementById(id)?.scrollIntoView({block:'start',behavior:'smooth'})}
 </script>
 <template><div class="settings-search"><label>{{ t("Find a setting") }}<input v-model="query" type="search" maxlength="128" :placeholder="t('For example: signature or folder')"></label><ul v-if="query.trim()" :aria-label="t('Matching settings')"><li v-for="section in matches" :key="section.name"><button type="button" class="text-button" @click="open(section.id)">{{t(section.name)}}</button></li><li v-if="!matches.length">{{ t("No matching section.") }}</li></ul></div></template>
+
+<style scoped>
+.settings-search { max-width: 480px; }
+.settings-search ul { display: grid; gap: 4px; padding: 8px; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); list-style: none; }
+.settings-search li { padding: 2px 6px; font-size: .83rem; }
+.settings-search button { width: 100%; border-radius: 7px; color: var(--ink); text-align: start; }
+.settings-search button:hover { color: var(--accent); background: var(--accent-soft); }
+</style>

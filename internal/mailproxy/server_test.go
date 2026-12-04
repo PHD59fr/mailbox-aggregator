@@ -21,6 +21,7 @@ import (
 	"net/textproto"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -92,14 +93,14 @@ func proxyFixture(t *testing.T) (*Service, uuid.UUID, *tls.Config) {
 	return s, id, &tls.Config{MinVersion: tls.VersionTLS12, ServerName: "proxy.example.test", RootCAs: roots, Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}}
 }
 
-func imapProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security string) Target {
+func imapProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security, subject string) Target {
 	t.Helper()
 	memory := imapmemserver.New()
 	u := imapmemserver.NewUser("provider-user", "provider-imap-secret")
 	if err := u.Create("INBOX", nil); err != nil {
 		t.Fatal(err)
 	}
-	message := "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: Proxy reader\r\n\r\nHello through the proxy\r\n"
+	message := "From: sender@example.test\r\nTo: recipient@example.test\r\nSubject: " + subject + "\r\n\r\nHello through the proxy\r\n"
 	if _, err := u.Append("INBOX", strings.NewReader(message), &imap.AppendOptions{}); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +222,7 @@ func TestGatewaysReadAndSendWithExternalClients(t *testing.T) {
 			s, id, options := proxyFixture(t)
 			var logs logBuffer
 			s.Logger = slog.New(slog.NewJSONHandler(&logs, nil))
-			imapTarget := imapProvider(t, s, options, security)
+			imapTarget := imapProvider(t, s, options, security, "Proxy reader")
 			smtpTarget, messages := smtpProvider(t, s, options, security)
 			if _, err := s.Save(id, testPassword, Targets{IMAP: &imapTarget, SMTP: &smtpTarget}, "*"); err != nil {
 				t.Fatal(err)
@@ -383,6 +384,60 @@ func TestProxyEncryptionIsolationRotationAndVaultChanges(t *testing.T) {
 	}
 }
 
+func TestIMAPRoutesSelectedMailboxesAndKeepsTheOriginalLogin(t *testing.T) {
+	s, id, options := proxyFixture(t)
+	work := imapProvider(t, s, options, "tls", "Work message")
+	personal := imapProvider(t, s, options, "starttls", "Personal message")
+	work.ID, personal.ID = "work", "personal"
+
+	revision, err := s.Save(id, testPassword, Targets{IMAP: &work}, "*")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Save(id, testPassword, Targets{Mailboxes: []Target{work, work}}, revision); err == nil {
+		t.Fatal("duplicate mailboxes were accepted")
+	}
+	revision, err = s.Save(id, testPassword, Targets{Mailboxes: []Target{work, personal}}, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status, _, err := s.Status(id); err != nil || status.IMAPID != "work" || !slices.Equal(status.IMAPIDs, []string{"work", "personal"}) {
+		t.Fatalf("unexpected mailbox status: %+v, %v", status, err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, route := range []struct{ login, subject string }{
+		{"alice@example.test", "Work message"},
+		{"alice@example.test/work", "Work message"},
+		{"alice@example.test/personal", "Personal message"},
+	} {
+		t.Run(route.login, func(t *testing.T) {
+			client, err := imapclient.DialTLS(s.listeners[0].Addr().String(), &imapclient.Options{TLSConfig: options})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer client.Close()
+			if err := client.Authenticate(sasl.NewPlainClient("", route.login, testPassword)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.Select("INBOX", nil).Wait(); err != nil {
+				t.Fatal(err)
+			}
+			messages, err := client.Fetch(imap.SeqSetNum(1), &imap.FetchOptions{Envelope: true}).Collect()
+			if err != nil || len(messages) != 1 || messages[0].Envelope.Subject != route.subject {
+				t.Fatalf("wrong mailbox: %v", err)
+			}
+		})
+	}
+	if _, err := s.Save(id, testPassword, Targets{Mailboxes: []Target{work}}, revision); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, _, err := s.unlock("alice@example.test/personal", testPassword, "imap"); err == nil {
+		t.Fatal("a deselected mailbox was still accessible")
+	}
+}
+
 func TestSMTPRoutesOnlyTheAuthenticatedUsersAddresses(t *testing.T) {
 	s, id, options := proxyFixture(t)
 	one, messagesOne := smtpProvider(t, s, options, "tls")
@@ -391,6 +446,9 @@ func TestSMTPRoutesOnlyTheAuthenticatedUsersAddresses(t *testing.T) {
 	two.ID, two.SenderEmail = "two", "alias@example.test"
 	if _, err := s.Save(id, testPassword, Targets{Senders: []Target{one, two}}, "*"); err != nil {
 		t.Fatal(err)
+	}
+	if status, _, err := s.Status(id); err != nil || !slices.Equal(status.SMTPIDs, []string{"one", "two"}) {
+		t.Fatalf("enabled senders did not persist: %+v, %v", status, err)
 	}
 	bob, err := s.Users.Register("bob@example.test", user.RegistrationFiles{Accounts: []byte(`{}`), SMTP: []byte(`{}`)})
 	if err != nil {
@@ -610,7 +668,7 @@ func TestProxyDisableAndAccountDeletionDisconnectClients(t *testing.T) {
 	for _, action := range []string{"disable", "delete", "invalidate"} {
 		t.Run(action, func(t *testing.T) {
 			s, id, options := proxyFixture(t)
-			target := imapProvider(t, s, options, "tls")
+			target := imapProvider(t, s, options, "tls", "Proxy reader")
 			revision, err := s.Save(id, testPassword, Targets{IMAP: &target}, "*")
 			if err != nil {
 				t.Fatal(err)

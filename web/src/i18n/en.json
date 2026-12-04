@@ -1478,5 +1478,15 @@
   "{0} unsupported entries skipped.": "{0} unsupported entries skipped.",
   "More message actions": "More message actions",
   "Add {0} to contacts": "Add {0} to contacts",
-  "Reply-To": "Reply-To"
+  "Reply-To": "Reply-To",
+  "Receiving mailboxes": "Receiving mailboxes",
+  "Requires a saved IMAP login password.": "Requires a saved IMAP login password.",
+  "Requires a saved SMTP password.": "Requires a saved SMTP password.",
+  "Select all compatible senders": "Select all compatible senders",
+  "Select the sending addresses to keep enabled the next time you save.": "Select the sending addresses to keep enabled the next time you save.",
+  "Choose only one SMTP identity per sending address.": "Choose only one SMTP identity per sending address.",
+  "Add the selected addresses as sending identities in your mail client. They share the SMTP login. The From address selects the provider.": "Add the selected addresses as sending identities in your mail client. They share the SMTP login. The From address selects the provider.",
+  "IMAP usernames": "IMAP usernames",
+  "Add one IMAP account per mailbox in your mail client. The first mailbox also accepts your usual login.": "Add one IMAP account per mailbox in your mail client. The first mailbox also accepts your usual login.",
+  "Too many mailboxes.": "Too many mailboxes."
 }

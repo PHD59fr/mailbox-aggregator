@@ -359,13 +359,15 @@ addresses remain configured separately with `APP_LISTEN_ADDR`,
 `IMAP_PROXY_LISTEN_ADDR` and `SMTP_PROXY_LISTEN_ADDR`; DNS and the web HTTPS
 reverse proxy are configured outside the application.
 
-In **Settings → Mail client access**, enable the services you want, select a
-receiving mailbox and either one or all of your sending identities, and generate
-a **dedicated proxy password**. In your mail client, use each displayed hostname,
-your Mailbox Aggregator login and this password, with **IMAP 993 / SSL/TLS** and
-**SMTP 465 / SSL/TLS**. SMTP chooses the provider from the envelope sender; the
-envelope and message author must match an address enabled in your own account.
-Other users' addresses and unknown senders are rejected.
+In **Settings → Mail client access**, enable the services you want, select the
+receiving mailboxes and sending addresses you want to expose, and generate a
+**dedicated proxy password**. In your mail client, create one account per
+receiving mailbox using its displayed username and **IMAP 993 / SSL/TLS**.
+The first mailbox also accepts your usual Mailbox Aggregator login. For
+**SMTP 465 / SSL/TLS**, use your usual login and the same dedicated password
+for every enabled sending identity. SMTP chooses the provider from the envelope
+sender. The envelope sender and message author must match an address enabled
+in your account.
 
 Client access works while signed out of the web app and after restarts. Only
 the selected provider credentials have an additional password-encrypted copy;
