@@ -18,8 +18,9 @@ import (
 
 type sendInput struct {
 	Headers      map[string]string `json:"headers"`
+	Attempt      string            `json:"attempt_id" binding:"max=60"`
 	SMTPConfigID string            `json:"smtp_config_id" binding:"required,max=128"`
-	To           []mail.Address    `json:"to" binding:"required,min=1,max=100"`
+	To           []mail.Address    `json:"to" binding:"max=100"`
 	CC           []mail.Address    `json:"cc" binding:"max=100"`
 	BCC          []mail.Address    `json:"bcc" binding:"max=100"`
 	Subject      string            `json:"subject" binding:"max=998"`
@@ -126,15 +127,21 @@ func (h *handlers) sendMessage(c *gin.Context) {
 			return
 		}
 	}
+	if !h.claimSubmission(c, input.Attempt) {
+		return
+	}
 	err = h.deps.Sender.Send(ctx, smtp.Configuration{Host: config.Host, Port: config.Port, Security: config.Security, Username: config.Username, Password: config.Secret, OAuthToken: config.OAuthToken}, message)
 	if err != nil {
 		if errors.Is(err, smtp.ErrSubmissionUnknown) {
+			h.recordSubmission(c, input.Attempt, submission{Status: "unknown"})
 			respondError(c, http.StatusBadGateway, "SMTP_OUTCOME_UNKNOWN", "Delivery could not be confirmed. Check your SMTP provider before sending again.")
 		} else {
+			h.recordSubmission(c, input.Attempt, submission{Status: "failed"})
 			respondError(c, http.StatusBadGateway, "SMTP_SEND_FAILED", "The SMTP server could not send the message. Check its configuration and credentials.")
 		}
 		return
 	}
+	h.recordSubmission(c, input.Attempt, submission{Status: "sent", MessageID: message.MessageID})
 	response := gin.H{"status": "sent", "message_id": message.MessageID}
 	if input.SentCopy != nil {
 		response["sent_copy"] = h.saveSentCopy(c, ctx, input.SentCopy, message, input.BCC, accounts)

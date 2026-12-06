@@ -1,7 +1,7 @@
 import { api, APIError } from './client'
 import { activateSender, prepareSentCopy, type SendResult } from './messages'
 import { access, messageQuery, prepareFolderReference, type MessageRef, type Address } from './reading'
-export async function redirectMessage(ref: MessageRef, input: { smtp_config_id: string; to: Address[]; cc: Address[]; bcc: Address[]; sent_account_id?:string }, password?: string, signal = new AbortController().signal) {
+export async function redirectMessage(ref: MessageRef, input: { attempt_id?: string; smtp_config_id: string; to: Address[]; cc: Address[]; bcc: Address[]; sent_account_id?:string }, password?: string, signal = new AbortController().signal) {
   const receiving = await access(ref.accountID,signal)
   await prepareFolderReference(ref,signal);receiving()
   const sending = await activateSender(input.smtp_config_id,password)

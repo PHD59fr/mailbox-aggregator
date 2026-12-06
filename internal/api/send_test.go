@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/example/mail-aggregator/internal/session"
 	"github.com/example/mail-aggregator/internal/smtp"
+	"github.com/google/uuid"
 )
 
 type recordingSender struct {
@@ -220,6 +222,44 @@ func TestSendReportsAmbiguousSubmissionWithoutRetry(t *testing.T) {
 			response := perform(f, http.MethodPost, "/api/v1/messages/send", token, view.CSRFToken, []byte(outgoingMessage))
 			if response.Code != http.StatusBadGateway || !strings.Contains(response.Body.String(), test.code) || sender.calls != 1 {
 				t.Fatalf("unexpected result %d %s", response.Code, response.Body.String())
+			}
+		})
+	}
+}
+
+func TestSubmissionStatusAndDuplicateProtection(t *testing.T) {
+	for _, test := range []struct {
+		status          string
+		result          error
+		first, repeated int
+	}{
+		{"sent", nil, http.StatusOK, http.StatusOK},
+		{"unknown", smtp.ErrSubmissionUnknown, http.StatusBadGateway, http.StatusConflict},
+	} {
+		t.Run(test.status, func(t *testing.T) {
+			sender := &recordingSender{err: test.result}
+			f := newAPIFixture(t, sender)
+			_, token, view := f.addUser(t, "sender@example.test")
+			_, otherToken, _ := f.addUser(t, "other@example.test")
+			perform(f, http.MethodPost, "/api/v1/session/credentials", token, view.CSRFToken, []byte(sendingActivation))
+			id := fmt.Sprintf("%d-%s", time.Now().Unix(), uuid.NewString())
+			body := fmt.Appendf(nil, `{"smtp_config_id":"send-only","attempt_id":%q,"bcc":[{"email":"hidden@example.test"}],"text":"Hello"}`, id)
+			path := "/api/v1/messages/send"
+			if got := perform(f, http.MethodPost, path, token, view.CSRFToken, body); got.Code != test.first {
+				t.Fatalf("first attempt: %d %s", got.Code, got.Body.String())
+			}
+			if got := perform(f, http.MethodPost, path, token, view.CSRFToken, body); got.Code != test.repeated || sender.calls != 1 {
+				t.Fatalf("repeated attempt: %d %s (SMTP calls: %d)", got.Code, got.Body.String(), sender.calls)
+			}
+			if len(sender.message.Recipients) != 1 || sender.message.Recipients[0] != "hidden@example.test" || strings.Contains(string(sender.message.Data), "hidden@example.test") {
+				t.Fatal("Bcc-only message did not preserve recipient privacy")
+			}
+			statusPath := "/api/v1/messages/submissions/" + id
+			if got := perform(f, http.MethodGet, statusPath, token, "", nil); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"status":"`+test.status+`"`) {
+				t.Fatalf("status: %d %s", got.Code, got.Body.String())
+			}
+			if got := perform(f, http.MethodGet, statusPath, otherToken, "", nil); got.Code != http.StatusOK || !strings.Contains(got.Body.String(), `"status":"missing"`) {
+				t.Fatalf("cross-account status: %d %s", got.Code, got.Body.String())
 			}
 		})
 	}

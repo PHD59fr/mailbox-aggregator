@@ -32,7 +32,9 @@ func (h *handlers) saveProxySettings(c *gin.Context) {
 		return
 	}
 	var input struct {
-		Password string `json:"password"`
+		Password        string `json:"password"`
+		CurrentPassword string `json:"current_password"`
+		ReplacePassword bool   `json:"replace_password"`
 		mailproxy.Targets
 	}
 	if c.ShouldBindJSON(&input) != nil {
@@ -70,7 +72,7 @@ func (h *handlers) saveProxySettings(c *gin.Context) {
 			return
 		}
 	}
-	h.writeProxy(c, input.Password, input.Targets)
+	h.writeProxy(c, input.Password, input.Targets, false, input.ReplacePassword, input.CurrentPassword)
 }
 
 func (h *handlers) disableProxy(c *gin.Context) {
@@ -78,20 +80,31 @@ func (h *handlers) disableProxy(c *gin.Context) {
 		c.Status(http.StatusNoContent)
 		return
 	}
-	h.writeProxy(c, "", mailproxy.Targets{})
+	h.writeProxy(c, "", mailproxy.Targets{}, true, false, "")
 }
 
-func (h *handlers) writeProxy(c *gin.Context, password string, targets mailproxy.Targets) {
+func (h *handlers) writeProxy(c *gin.Context, password string, targets mailproxy.Targets, revoke, replacePassword bool, currentPassword string) {
 	c.Header("Cache-Control", "no-store")
 	expected := strings.TrimSpace(c.GetHeader("If-Match"))
 	if expected == "" {
 		respondError(c, 428, "REVISION_REQUIRED", "Reload proxy settings before saving.")
 		return
 	}
-	revision, err := h.deps.Proxy.Save(mustSession(c).UserID, password, targets, expected, mustSession(c).AuthRevision)
+	session := mustSession(c)
+	var revision string
+	var err error
+	if revoke {
+		revision, err = h.deps.Proxy.Save(session.UserID, "", mailproxy.Targets{}, expected, session.AuthRevision)
+	} else {
+		revision, err = h.deps.Proxy.SaveAccess(session.UserID, password, targets, expected, replacePassword, currentPassword, session.AuthRevision)
+	}
 	if err != nil {
 		if errors.Is(err, filestore.ErrConflict) {
 			fileError(c, err)
+			return
+		}
+		if errors.Is(err, mailproxy.ErrProxyPassword) {
+			respondError(c, 400, "PROXY_PASSWORD_MISMATCH", "Enter your current proxy password to update access.")
 			return
 		}
 		respondError(c, 400, "PROXY_SAVE_FAILED", "Could not save proxy settings. Use a dedicated password of at least 16 characters and available identities.")

@@ -19,7 +19,7 @@ func BuildRedirect(identity mail.Identity, original []byte, to, cc, bcc []mail.A
 		return BuiltMessage{}, err
 	}
 	targets, err := formatAddresses(to)
-	if err != nil || len(targets) == 0 {
+	if err != nil {
 		return BuiltMessage{}, errors.New("invalid redirect recipients")
 	}
 	copies, err := formatAddresses(cc)
@@ -29,6 +29,9 @@ func BuildRedirect(identity mail.Identity, original []byte, to, cc, bcc []mail.A
 	hidden, err := formatAddresses(bcc)
 	if err != nil {
 		return BuiltMessage{}, err
+	}
+	if len(targets)+len(copies)+len(hidden) == 0 {
+		return BuiltMessage{}, errors.New("invalid redirect recipients")
 	}
 	if len(hidden) > 0 {
 		var probe bytes.Buffer
@@ -57,9 +60,14 @@ func BuildRedirect(identity mail.Identity, original []byte, to, cc, bcc []mail.A
 	}
 	var output bytes.Buffer
 	for _, field := range []struct{ name, value string }{
-		{"Resent-Date", now.UTC().Format(time.RFC1123Z)}, {"Resent-Message-ID", id}, {"Resent-From", from}, {"Resent-To", strings.Join(targets, ", ")},
+		{"Resent-Date", now.UTC().Format(time.RFC1123Z)}, {"Resent-Message-ID", id}, {"Resent-From", from},
 	} {
 		if err := writeMessageHeader(&output, field.name, field.value); err != nil {
+			return BuiltMessage{}, err
+		}
+	}
+	if len(targets) > 0 {
+		if err := writeMessageHeader(&output, "Resent-To", strings.Join(targets, ", ")); err != nil {
 			return BuiltMessage{}, err
 		}
 	}

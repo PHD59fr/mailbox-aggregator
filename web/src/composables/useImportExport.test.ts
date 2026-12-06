@@ -79,6 +79,15 @@ it('keeps conflicts explicit and never automatically repeats an ambiguous import
   await expect(importUserData(data, 'password123')).rejects.toMatchObject({ code: 'IMPORT_UNCONFIRMED' })
   expect(requests.mock.calls.filter(([url]) => url === '/api/v1/vault/import')).toHaveLength(2)
 })
+it('preserves the server response for an import that exceeds its request cap', async () => {
+  const original = requests.getMockImplementation()!
+  requests.mockImplementation(async (url, init) => url === '/api/v1/vault/import'
+    ? Response.json({ error: { code: 'PAYLOAD_TOO_LARGE', message: 'The import exceeds the request limit.' } }, { status: 413 })
+    : original(url, init))
+  await expect(importUserData(await encryptExportBundle(bundle(), 'password123'), 'password123'))
+    .rejects.toMatchObject({ code: 'PAYLOAD_TOO_LARGE', status: 413 })
+})
+
 it('rejects malformed envelope lengths and unsupported KDFs before deriving a key', async () => {
   const valid = JSON.parse(await encryptExportBundle(bundle(), 'password123'))
   await expect(decryptExportBundle(JSON.stringify({ ...valid, nonce: 'AAAA' }), 'password123')).rejects.toThrow('Invalid export envelope')

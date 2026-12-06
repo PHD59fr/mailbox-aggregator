@@ -12,6 +12,7 @@ import type {Account,SMTPConfig} from '../api/accounts'
 
 const collections = ['accounts', 'smtp', 'preferences'] as const
 const maxExportBytes = 16 * 1024 * 1024
+export const maxBackupFileBytes = maxExportBytes * 2
 export interface ExportBundle {
   version: 1
   exported_at: string
@@ -50,7 +51,7 @@ export async function encryptExportBundle(bundle: ExportBundle, password: string
 }
 
 export async function decryptExportBundle(data: string, password: string): Promise<ExportBundle> {
-  if (data.length > maxExportBytes * 2) throw new Error('Configuration export is too large.')
+  if (data.length > maxBackupFileBytes) throw new Error('Configuration export is too large.')
   const envelope = JSON.parse(data) as ExportEnvelope | null
   const params = envelope?.kdf_params
   if (!envelope || envelope.version !== 1 || envelope.algorithm !== 'AES-256-GCM' || envelope.kdf !== 'argon2id' ||
@@ -165,7 +166,7 @@ export async function importUserData(data: string, password: string): Promise<vo
   check()
   try { await api<void>('/vault/import', { method: 'POST', body: JSON.stringify({ files }) }) }
   catch (error) {
-    if (error instanceof APIError && error.code === 'REVISION_CONFLICT') throw error
+    if (error instanceof APIError && error.status >= 400 && error.status < 500 && error.status !== 408) throw error
     throw new APIError('IMPORT_UNCONFIRMED', 'Import could not be confirmed. Reload and inspect settings before importing again.', error instanceof APIError ? error.status : 0, error)
   }
   // Import revokes every session; the next login loads only the new settings.

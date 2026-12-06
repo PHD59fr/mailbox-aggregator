@@ -1,4 +1,4 @@
-import { mount, flushPromises } from '@vue/test-utils'
+import { enableAutoUnmount, mount, flushPromises } from '@vue/test-utils'
 import { createPinia, setActivePinia } from 'pinia'
 import { createRouter, createMemoryHistory, type Router } from 'vue-router'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -6,18 +6,21 @@ import ComposeView from './ComposeView.vue'
 import RichTextEditor from '../components/RichTextEditor.vue'
 import ContactPicker from '../components/ContactPicker.vue'
 import { listAccounts, listSMTPConfigs } from '../api/accounts'
-import { sendMessage, type SendResult } from '../api/messages'
+import { getSubmissionStatus, sendMessage, type SendResult } from '../api/messages'
 import { api } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { useMailActions, type MailAction } from '../stores/mailActions'
 import { saveRemoteDraft } from '../api/drafts'
 import type { Message } from '../api/reading'
 
+enableAutoUnmount(afterEach)
+
 const draftStore = vi.hoisted(() => ({ records: new Map<string, unknown>() }))
 
 vi.mock('../api/accounts', () => ({ listSMTPConfigs: vi.fn(),listAccounts:vi.fn() }))
+vi.mock('../api/recipientHistory', () => ({ recipientSuggestions: async () => [], rememberAcceptedRecipients: async () => {} }))
 vi.mock('../api/drafts',()=>({saveRemoteDraft:vi.fn(),deleteRemoteDraft:vi.fn()}))
-vi.mock('../api/messages', () => ({ sendMessage: vi.fn() }))
+vi.mock('../api/messages', () => ({ sendMessage: vi.fn(), getSubmissionStatus: vi.fn() }))
 vi.mock('../api/client', async importOriginal => ({ ...await importOriginal<typeof import('../api/client')>(), api: vi.fn() }))
 vi.mock('../crypto/draftStorage', () => ({
   listStoredDrafts: async () => [...draftStore.records.values()],
@@ -43,6 +46,7 @@ beforeEach(() => {
   useSessionStore().$patch({ authenticated: true, userID: 'test-user', vmk: new Uint8Array(32).fill(7) })
   vi.mocked(listSMTPConfigs).mockResolvedValue({ [config.id]: config })
   vi.mocked(listAccounts).mockResolvedValue({})
+  vi.mocked(getSubmissionStatus).mockResolvedValue({ status: 'missing' })
   vi.mocked(sendMessage).mockResolvedValue({ status: 'sent', message_id: '<test@example.test>' })
   vi.mocked(api).mockResolvedValue(undefined as never)
 })
@@ -75,10 +79,25 @@ describe('compose with a sending identity only', () => {
     await router.push('/mail');await flushPromises()
     first.unmount();await flushPromises()
     const restored=await openComposer();await vi.waitFor(()=>expect(restored.find('#compose-subject').exists()).toBe(true));await flushPromises()
-    await restored.get('form').trigger('submit');await flushPromises()
+    await restored.get('form').trigger('submit');await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({in_reply_to:'<parent@example.test>',references:['<root@example.test>','<parent@example.test>']}),'')
     restored.unmount()
   })
+  it('defaults to the Drafts mailbox linked to the sender and preserves a manual choice', async () => {
+    const other = { ...config, id: 'other', is_default: false }
+    vi.mocked(listSMTPConfigs).mockResolvedValue({ [config.id]: config, other })
+    const mailbox = { id: 'other-box', name: 'Other', imap_host: 'imap.example.test', imap_port: 993, imap_security: 'tls' as const, imap_username: 'u', password: 'secret', is_default: true, smtp_config_id: other.id }
+    vi.mocked(listAccounts).mockResolvedValue({ other: mailbox, linked: { ...mailbox, id: 'linked', smtp_config_id: config.id } })
+    const wrapper = await openComposer()
+    const draftMailbox = wrapper.findAll<HTMLSelectElement>('select').find(select => select.find('option[value="other-box"]').exists())!
+    expect(draftMailbox.element.value).toBe('linked')
+    await draftMailbox.setValue('other-box')
+    await wrapper.get('#compose-from').setValue('other')
+    await wrapper.get('#compose-from').setValue(config.id)
+    expect(draftMailbox.element.value).toBe('other-box')
+    wrapper.unmount()
+  })
+
   it('passes reply references to explicit IMAP draft saving',async()=>{
     vi.mocked(listAccounts).mockResolvedValue({imap:{id:'imap',name:'Mailbox',imap_host:'imap.example.test',imap_port:993,imap_security:'tls',imap_username:'u',password:'secret',is_default:true,smtp_config_id:config.id,folder_mapping:{drafts:'Drafts'}}})
     vi.mocked(saveRemoteDraft).mockResolvedValue({uid:5,uid_validity:7,folder:'Drafts'})
@@ -95,7 +114,7 @@ describe('compose with a sending identity only', () => {
     const wrapper=await openComposer();await fillMessage(wrapper)
     await wrapper.get('#compose-from').setValue(second.id);await wrapper.get('#compose-from').setValue(first.id)
     await wrapper.get('[aria-controls="compose-bcc"]').trigger('click');await wrapper.get('#compose-bcc').setValue('audit@example.test')
-    await wrapper.get('form').trigger('submit');await flushPromises()
+    await wrapper.get('form').trigger('submit');await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({text:'SMTP only\n\n-- \nTeam <support>',html:'<p>SMTP only</p><p>-- <br>Team &lt;support&gt;</p>',bcc:[{email:'audit@example.test'}]}),'')
     wrapper.unmount()
   })
@@ -124,15 +143,15 @@ describe('compose with a sending identity only', () => {
     const wrapper=await openComposer()
     expect((wrapper.get('#compose-sent-copy').element as HTMLSelectElement).value).toBe('work')
     expect(wrapper.get('#compose-sent-copy').text()).not.toContain('Disabled')
-    await fillMessage(wrapper);await wrapper.get('form').trigger('submit');await flushPromises()
+    await fillMessage(wrapper);await wrapper.get('form').trigger('submit');await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());await flushPromises()
     expect(sendMessage).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({sent_account_id:'work'}),'')
-    expect(router.currentRoute.value.path).toBe('/mail');expect(useSessionStore().noticeKind).toBe('warning')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/mail'));expect(useSessionStore().noticeKind).toBe('warning')
     expect(useSessionStore().notice).toContain('Message sent, but');wrapper.unmount()
   })
   it('allows skipping the Sent copy for a single message without changing the linked identity',async()=>{
     vi.mocked(listAccounts).mockResolvedValue({work:{id:'work',name:'Work',imap_host:'imap.example.test',imap_port:993,imap_security:'tls',imap_username:'own',is_default:true,smtp_config_id:config.id}})
     const wrapper=await openComposer();await wrapper.get('#compose-sent-copy').setValue('')
-    await fillMessage(wrapper);await wrapper.get('form').trigger('submit');await flushPromises()
+    await fillMessage(wrapper);await wrapper.get('form').trigger('submit');await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.not.objectContaining({sent_account_id:expect.anything()}),'');wrapper.unmount()
   })
   it.each(['reply','reply-all'] as const)('prefers the matching recipient sender for %s and allows changing it before sending', async action => {
@@ -143,7 +162,7 @@ describe('compose with a sending identity only', () => {
     expect((wrapper.find('#compose-from').element as HTMLSelectElement).value).toBe('alias')
     expect((wrapper.find('#compose-to').element as HTMLInputElement).value).toBe('writer@example.test')
     await wrapper.find('#compose-from').setValue(config.id)
-    await wrapper.find('form').trigger('submit');await flushPromises()
+    await wrapper.find('form').trigger('submit');await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled());await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({smtp_config_id:config.id}), '')
     expect(useMailActions().pending).toBeNull();wrapper.unmount()
   })
@@ -174,9 +193,10 @@ describe('compose with a sending identity only', () => {
     expect(wrapper.find('select option').text()).toContain(config.sender_email)
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
-    expect(sendMessage).toHaveBeenCalledWith({ smtp_config_id: config.id, to: [{ email: 'one@example.test' }, { email: 'two@example.test' }], cc: [], bcc: [], subject: 'Hello', text: 'SMTP only', html: '<p>SMTP only</p>', attachments: [] }, '')
-    expect(router.currentRoute.value.path).toBe('/mail')
+    expect(sendMessage).toHaveBeenCalledWith({ attempt_id: expect.any(String), smtp_config_id: config.id, to: [{ email: 'one@example.test' }, { email: 'two@example.test' }], cc: [], bcc: [], subject: 'Hello', text: 'SMTP only', html: '<p>SMTP only</p>', attachments: [] }, '')
+    await vi.waitFor(() => expect(router.currentRoute.value.path).toBe('/mail'))
     expect(useSessionStore().notice).toBe('Message sent.')
     expect(wrapper.findComponent(RichTextEditor).props('modelValue')).toBe('')
   })
@@ -186,6 +206,7 @@ describe('compose with a sending identity only', () => {
     const wrapper = await openComposer()
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
     expect(wrapper.find('[role="alert"]').text()).toContain('could not be confirmed')
     expect(wrapper.findComponent(RichTextEditor).props('modelValue')).toBe('<p>SMTP only</p>')
@@ -194,12 +215,30 @@ describe('compose with a sending identity only', () => {
     expect(useSessionStore().notice).toBe('')
   })
 
+  it('reconciles an accepted attempt when reopening an encrypted draft', async () => {
+    vi.mocked(sendMessage).mockRejectedValue(new Error('Delivery could not be confirmed.'))
+    vi.mocked(getSubmissionStatus).mockResolvedValueOnce({ status: 'pending' }).mockResolvedValueOnce({ status: 'sent' })
+    const wrapper = await openComposer()
+    await fillMessage(wrapper)
+    await wrapper.get('form').trigger('submit')
+    await vi.waitFor(() => expect(getSubmissionStatus).toHaveBeenCalledTimes(1))
+    const [request] = vi.mocked(sendMessage).mock.calls[0]!
+    await flushPromises()
+    wrapper.unmount()
+    const restored = await openComposer()
+    await vi.waitFor(() => expect(draftStore.records.size).toBe(0))
+    expect(getSubmissionStatus).toHaveBeenLastCalledWith(request.attempt_id)
+    expect(sendMessage).toHaveBeenCalledTimes(1)
+    restored.unmount()
+  })
+
   it('prevents duplicate submits while an SMTP request is pending', async () => {
     vi.mocked(sendMessage).mockImplementation(() => new Promise(() => {}))
     const wrapper = await openComposer()
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
     expect(wrapper.find('fieldset').attributes()).toHaveProperty('disabled')
     expect(sendMessage).toHaveBeenCalledTimes(1)
@@ -217,6 +256,7 @@ describe('compose with a sending identity only', () => {
     await wrapper.find('#compose-cc').setValue('copy@example.test')
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ cc: [{ email: 'copy@example.test' }], bcc: [{ email: 'hidden@example.test' }] }), '')
   })
@@ -231,6 +271,7 @@ describe('compose with a sending identity only', () => {
     expect((wrapper.find('#compose-cc').element as HTMLInputElement).value).toBe('')
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ cc: [] }), '')
   })
@@ -242,6 +283,7 @@ describe('compose with a sending identity only', () => {
     await wrapper.find('[aria-label="Remove Bcc"]').trigger('click')
     await fillMessage(wrapper)
     await wrapper.find('form').trigger('submit')
+    await vi.waitFor(() => expect(sendMessage).toHaveBeenCalled())
     await flushPromises()
     expect(sendMessage).toHaveBeenCalledWith(expect.objectContaining({ bcc: [] }), '')
   })

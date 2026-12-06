@@ -10,8 +10,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/mail"
-	"net/url"
 	"os"
+	"slices"
 	"strings"
 
 	"github.com/example/mail-aggregator/internal/filestore"
@@ -20,6 +20,7 @@ import (
 )
 
 var ErrAuthentication = errors.New("mail proxy authentication failed")
+var ErrProxyPassword = errors.New("incorrect dedicated proxy password")
 
 type Target struct {
 	ID          string `json:"id"`
@@ -68,6 +69,7 @@ type Status struct {
 	SMTPID       string   `json:"smtp_config_id"`
 	IMAPIDs      []string `json:"imap_account_ids,omitempty"`
 	SMTPIDs      []string `json:"smtp_config_ids,omitempty"`
+	PasswordSet  bool     `json:"password_set"`
 	Stale        bool     `json:"needs_update"`
 }
 
@@ -104,6 +106,7 @@ func (s *Service) read(id uuid.UUID) (record, string, error) {
 func (s *Service) Status(id uuid.UUID) (Status, string, error) {
 	value, revision, err := s.read(id)
 	status := Status{IMAPEnabled: s.Config.IMAPProxyEnabled, SMTPEnabled: s.Config.SMTPProxyEnabled, Hostname: s.Config.MailProxyHostname, IMAPPort: 993, SMTPPort: 465, IMAPID: value.IMAPID, SMTPID: value.SMTPID, IMAPIDs: value.IMAPIDs, SMTPIDs: value.SMTPIDs}
+	status.PasswordSet = len(value.Ciphertext) != 0
 	status.IMAPHostname = s.Config.IMAPHostname()
 	status.SMTPHostname = s.Config.SMTPHostname()
 	status.WebURL = s.Config.PublicURL
@@ -168,6 +171,16 @@ func validSenders(targets Targets) bool {
 }
 
 func (s *Service) Save(id uuid.UUID, password string, targets Targets, expected string, expectedAuth ...string) (string, error) {
+	return s.save(id, password, targets, expected, false, false, "", expectedAuth...)
+}
+
+// SaveAccess changes permissions with the existing password unless the user
+// explicitly asks to replace it. Turning off both protocols keeps that password.
+func (s *Service) SaveAccess(id uuid.UUID, password string, targets Targets, expected string, replacePassword bool, currentPassword string, expectedAuth ...string) (string, error) {
+	return s.save(id, password, targets, expected, true, replacePassword, currentPassword, expectedAuth...)
+}
+
+func (s *Service) save(id uuid.UUID, password string, targets Targets, expected string, saveAccess, replacePassword bool, currentPassword string, expectedAuth ...string) (string, error) {
 	mailboxes, senders := targets.Receiving(), targets.Sending()
 	hasIMAP, hasSMTP := len(mailboxes) > 0, len(senders) > 0
 	imapIDs, imapValid := targetIDs(mailboxes)
@@ -175,12 +188,23 @@ func (s *Service) Save(id uuid.UUID, password string, targets Targets, expected 
 	if len(mailboxes) > 100 || (targets.IMAP != nil && len(targets.Mailboxes) > 0) || !imapValid || !smtpValid || !validSenders(targets) || (hasIMAP && !s.Config.IMAPProxyEnabled) || (hasSMTP && !s.Config.SMTPProxyEnabled) {
 		return "", errors.New("invalid or unavailable proxy target")
 	}
-	value := record{Version: 1}
-	if len(targets.Mailboxes) > 0 || len(targets.Senders) > 0 {
-		value.Version = 2
-		value.IMAPIDs, value.SMTPIDs = imapIDs, smtpIDs
+	var previous record
+	if saveAccess {
+		var currentRevision string
+		var err error
+		previous, currentRevision, err = s.read(id)
+		if err != nil {
+			return "", err
+		}
+		if expected != currentRevision {
+			return "", filestore.ErrConflict
+		}
 	}
-	if hasIMAP || hasSMTP {
+	preserveIMAP := !s.Config.IMAPProxyEnabled && previous.IMAPID != ""
+	preserveSMTP := !s.Config.SMTPProxyEnabled && previous.SMTPID != ""
+	passwordSet := len(previous.Ciphertext) != 0
+	value := record{Version: 1}
+	if hasIMAP || hasSMTP || passwordSet {
 		select {
 		case s.kdfSlots <- struct{}{}:
 			defer func() { <-s.kdfSlots }()
@@ -190,7 +214,47 @@ func (s *Service) Save(id uuid.UUID, password string, targets Targets, expected 
 		if len(password) < 16 || len(password) > 1024 || strings.ContainsAny(password, "\x00\r\n") {
 			return "", errors.New("use a dedicated proxy password of 16 to 1024 bytes")
 		}
+		if passwordSet && (!replacePassword || preserveIMAP || preserveSMTP) {
+			oldPassword := password
+			if replacePassword {
+				oldPassword = currentPassword
+			}
+			if len(oldPassword) < 16 || len(oldPassword) > 1024 {
+				return "", ErrProxyPassword
+			}
+			plain, err := previous.open(id, oldPassword)
+			if err != nil {
+				return "", ErrProxyPassword
+			}
+			defer clear(plain)
+			if preserveIMAP || preserveSMTP {
+				var saved Targets
+				if err := json.Unmarshal(plain, &saved); err != nil {
+					return "", err
+				}
+				if preserveIMAP {
+					targets.IMAP, targets.Mailboxes, targets.AccountsRevision = saved.IMAP, saved.Mailboxes, ""
+					value.IMAPID, value.IMAPIDs, value.AccountsRevision = previous.IMAPID, previous.IMAPIDs, previous.AccountsRevision
+				}
+				if preserveSMTP {
+					targets.SMTP, targets.Senders, targets.SMTPRevision = saved.SMTP, saved.Senders, ""
+					value.SMTPID, value.SMTPIDs, value.SMTPRevision = previous.SMTPID, previous.SMTPIDs, previous.SMTPRevision
+				}
+			}
+		}
+		if len(targets.Mailboxes) > 0 || len(targets.Senders) > 0 {
+			value.Version = 2
+			if hasIMAP {
+				value.IMAPIDs = imapIDs
+			}
+			if hasSMTP {
+				value.SMTPIDs = smtpIDs
+			}
+		}
 		var err error
+		if value.Version == 2 && targets.IMAP != nil {
+			value.IMAPIDs = []string{targets.IMAP.ID}
+		}
 		if hasIMAP {
 			value.IMAPID = imapIDs[0]
 			_, value.AccountsRevision, err = s.Store.ReadUserFile(id, "accounts.enc")
@@ -267,17 +331,19 @@ func associatedData(id uuid.UUID, value record) []byte {
 	return data
 }
 
+func (value record) open(id uuid.UUID, password string) ([]byte, error) {
+	if len(value.Salt) != 16 || len(value.Nonce) != 12 || len(value.Ciphertext) < 16 {
+		return nil, ErrAuthentication
+	}
+	key := proxyKey(password, value.Salt)
+	defer clear(key)
+	block, _ := aes.NewCipher(key)
+	aead, _ := cipher.NewGCM(block)
+	return aead.Open(nil, value.Nonce, value.Ciphertext, associatedData(id, value))
+}
+
 func (s *Service) unlock(login, password, protocol string) (uuid.UUID, Target, string, error) {
 	entry, ok := s.Index.Lookup(login)
-	var mailboxID string
-	if !ok && protocol == "imap" {
-		if index := strings.LastIndexByte(login, '/'); index >= 0 {
-			if decoded, err := url.PathUnescape(login[index+1:]); err == nil && decoded != "" {
-				mailboxID = decoded
-				entry, ok = s.Index.Lookup(login[:index])
-			}
-		}
-	}
 	id := entry.UserID
 	value, revision, err := s.read(id)
 	if !ok || err != nil || !s.Users.IsActive(id) || len(value.Salt) != 16 || len(value.Nonce) != 12 || len(value.Ciphertext) < 16 || len(password) > 1024 {
@@ -286,11 +352,7 @@ func (s *Service) unlock(login, password, protocol string) (uuid.UUID, Target, s
 		clear(key)
 		return uuid.Nil, Target{}, "", ErrAuthentication
 	}
-	key := proxyKey(password, value.Salt)
-	defer clear(key)
-	block, _ := aes.NewCipher(key)
-	aead, _ := cipher.NewGCM(block)
-	plain, err := aead.Open(nil, value.Nonce, value.Ciphertext, associatedData(id, value))
+	plain, err := value.open(id, password)
 	if err != nil {
 		return uuid.Nil, Target{}, "", ErrAuthentication
 	}
@@ -315,18 +377,16 @@ func (s *Service) unlock(login, password, protocol string) (uuid.UUID, Target, s
 			target.routes = []Target{*target}
 		}
 	} else {
-		if mailboxID != "" {
-			expected = mailboxID
-		}
 		mailboxes := targets.Receiving()
-		if len(mailboxes) > 0 && mailboxes[0].ID == value.IMAPID {
-			for i := range mailboxes {
-				if mailboxes[i].ID == expected {
-					target = &mailboxes[i]
-					break
-				}
-			}
+		ids, valid := targetIDs(mailboxes)
+		if !valid || len(ids) == 0 || ids[0] != expected {
+			return uuid.Nil, Target{}, "", ErrAuthentication
 		}
+		if value.Version == 2 && !slices.Equal(ids, value.IMAPIDs) {
+			return uuid.Nil, Target{}, "", ErrAuthentication
+		}
+		target = &mailboxes[0]
+		target.routes = append([]Target(nil), mailboxes...)
 	}
 	if target == nil || target.ID != expected || !validTarget(target) || !s.current(id, protocol, value) {
 		return uuid.Nil, Target{}, "", ErrAuthentication

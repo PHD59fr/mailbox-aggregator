@@ -361,18 +361,20 @@ reverse proxy are configured outside the application.
 
 In **Settings → Mail client access**, enable the services you want, select the
 receiving mailboxes and sending addresses you want to expose, and generate a
-**dedicated proxy password**. In your mail client, create one account per
-receiving mailbox using its displayed username and **IMAP 993 / SSL/TLS**.
-The first mailbox also accepts your usual Mailbox Aggregator login. For
-**SMTP 465 / SSL/TLS**, use your usual login and the same dedicated password
-for every enabled sending identity. SMTP chooses the provider from the envelope
+**dedicated proxy password**. Use your usual Mailbox Aggregator login for one
+**IMAP 993 / SSL/TLS** account and for **SMTP 465 / SSL/TLS**. Both use the same
+dedicated password. All selected mailboxes appear under **Mailboxes**. The
+top-level Inbox opens the mailbox chosen under **Primary inbox**. If your
+client used a username ending in a mailbox identifier, update it to your
+usual login. SMTP chooses the provider from the envelope
 sender. The envelope sender and message author must match an address enabled
 in your account.
 
-Client access works while signed out of the web app and after restarts. Only
-the selected provider credentials have an additional password-encrypted copy;
-your main vault password and VMK are not supplied to these protocols. Disable
-access to disconnect clients, and save it again after changing provider settings.
+Client access works while signed out of the web app and after restarts. The
+proxy encrypts its copy of the selected provider credentials with the dedicated
+password.
+Enter your current proxy password to update the selected mailboxes and sending
+addresses. Use **Change proxy password** to replace it.
 See [Deployment](docs/DEPLOYMENT.md#optional-client-facing-imaps-and-smtps) for
 independent activation, certificate renewal and native configuration.
 
