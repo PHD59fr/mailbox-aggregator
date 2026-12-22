@@ -78,10 +78,12 @@ func NewRouter(deps Dependencies) (*gin.Engine, error) {
 
 	// Global base limiter (generous, mainly for static assets and health)
 	globalLimiter := newRateLimiter(600, 60*time.Second)
+	globalLimiter.key = sessionOrIPKey(deps.Sessions)
 	// Auth endpoints: stricter (registration/login attempts)
 	authLimiter := newRateLimiter(30, 60*time.Second)
 	// Mail operations: moderate (folder sync, message reads, sends)
 	mailLimiter := newRateLimiter(300, 60*time.Second)
+	mailLimiter.key = userKey
 
 	router.Use(recovery(deps.Logger), requestLogger(deps.Logger), securityHeaders(), bodyLimit(deps.Config.MaxRequestBytes), requestTimeout(deps.Config.RequestTimeout), globalLimiter.middleware())
 	h := &handlers{deps: deps}

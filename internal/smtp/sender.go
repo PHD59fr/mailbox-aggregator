@@ -171,6 +171,12 @@ func submit(client *smtpclient.Client, message BuiltMessage, op *maillog.Operati
 		return ErrSubmissionUnknown
 	}
 	if err = writer.Close(); err != nil {
+		// An explicit 4xx/5xx reply means the provider refused the message. Only
+		// a missing or unreadable reply leaves the outcome unknown.
+		var reply *smtpclient.SMTPError
+		if errors.As(err, &reply) && reply.Code >= 400 {
+			return errors.New("SMTP message rejected")
+		}
 		return ErrSubmissionUnknown
 	}
 	// DATA has been accepted. A failed QUIT must not turn a sent message into

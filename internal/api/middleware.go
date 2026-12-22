@@ -152,6 +152,7 @@ type rateLimiter struct {
 	maxEntries   int
 	cleanupEvery int
 	requests     int
+	key          func(*gin.Context) string
 }
 type rateEntry struct {
 	started time.Time
@@ -169,12 +170,28 @@ func newRateLimiter(limit int, window time.Duration) *rateLimiter {
 	if limit*100 > maxEntries {
 		maxEntries = limit * 100
 	}
-	return &rateLimiter{entries: make(map[string]*rateEntry), limit: limit, window: window, maxEntries: maxEntries, cleanupEvery: 1000}
+	return &rateLimiter{entries: make(map[string]*rateEntry), limit: limit, window: window, maxEntries: maxEntries, cleanupEvery: 1000, key: (*gin.Context).ClientIP}
+}
+
+// userKey identifies an authenticated request. It must run after authenticate.
+func userKey(c *gin.Context) string { return "user:" + mustSession(c).UserID.String() }
+
+// sessionOrIPKey separates signed-in users who share an address, such as behind
+// a reverse proxy. Missing or invalid cookies stay limited by IP.
+func sessionOrIPKey(manager *session.Manager) func(*gin.Context) string {
+	return func(c *gin.Context) string {
+		if token, err := c.Cookie(sessionCookie); err == nil && token != "" {
+			if view, err := manager.Peek(token); err == nil {
+				return "user:" + view.UserID.String()
+			}
+		}
+		return c.ClientIP()
+	}
 }
 func (r *rateLimiter) middleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		now := time.Now()
-		key := c.ClientIP()
+		key := r.key(c)
 		r.mu.Lock()
 		entry := r.entries[key]
 		if entry == nil || now.Sub(entry.started) >= r.window {

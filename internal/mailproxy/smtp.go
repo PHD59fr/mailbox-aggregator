@@ -208,6 +208,16 @@ func smtpError(code int, message string) error {
 	return &gosmtp.SMTPError{Code: code, Message: message}
 }
 
+// providerError keeps the upstream failure class so the client retries temporary
+// failures and gives up on permanent ones. Provider text is not forwarded.
+func providerError(err error, message string) error {
+	var reply *gosmtp.SMTPError
+	if errors.As(err, &reply) && reply.Code >= 500 {
+		return smtpError(554, message)
+	}
+	return smtpError(451, message)
+}
+
 func (s *smtpSession) Mail(from string, options *gosmtp.MailOptions) (resultErr error) {
 	op := s.service.gatewayOperation("smtp", "mail", s.conn.Conn())
 	defer func() {
@@ -326,24 +336,28 @@ func (s *smtpSession) Data(reader io.Reader) (resultErr error) {
 	defer stop()
 	op.Stage = "sender"
 	if err = client.Mail(s.from, &gosmtp.MailOptions{Body: gosmtp.Body8BitMIME, Size: int64(len(data))}); err != nil {
-		return smtpError(554, "Provider rejected sender")
+		return providerError(err, "Provider rejected sender")
 	}
 	op.Stage = "recipient"
 	for _, recipient := range s.recipients {
 		if err = client.Rcpt(recipient, nil); err != nil {
-			return smtpError(554, "Provider rejected recipient")
+			return providerError(err, "Provider rejected recipient")
 		}
 	}
 	op.Stage = "data"
 	writer, err := client.Data()
 	if err != nil {
-		return smtpError(451, "Provider did not accept message data")
+		return providerError(err, "Provider did not accept message data")
 	}
 	if _, err = writer.Write(data); err != nil {
 		op.Outcome = "unknown"
 		return smtpError(451, "Submission interrupted; delivery may be uncertain")
 	}
 	if err = writer.Close(); err != nil {
+		var reply *gosmtp.SMTPError
+		if errors.As(err, &reply) && reply.Code >= 400 {
+			return providerError(err, "Provider rejected the message")
+		}
 		op.Outcome = "unknown"
 		return smtpError(451, "Submission was not confirmed; delivery may be uncertain")
 	}
@@ -419,7 +433,11 @@ func (s *Service) connectSMTP(ctx context.Context, target Target) (result *gosmt
 		return nil, nil, err
 	}
 	op.Stage = "authenticate"
-	if err = client.Auth(sasl.NewPlainClient("", target.Username, target.Password)); err != nil {
+	auth := sasl.NewPlainClient("", target.Username, target.Password)
+	if !client.SupportsAuth(sasl.Plain) && client.SupportsAuth(sasl.Login) {
+		auth = sasl.NewLoginClient(target.Username, target.Password)
+	}
+	if err = client.Auth(auth); err != nil {
 		return nil, nil, err
 	}
 	_ = raw.SetDeadline(time.Time{})

@@ -131,8 +131,12 @@ func startIMAPProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security
 	return Target{ID: "inbox", Host: "127.0.0.1", Port: port, Security: security, Username: "provider-user", Password: "provider-imap-secret"}, u, stop
 }
 
-func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security string) (Target, <-chan string) {
+func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security string, mechanisms ...string) (Target, <-chan string) {
 	t.Helper()
+	mechanism := "PLAIN"
+	if len(mechanisms) > 0 {
+		mechanism = mechanisms[0]
+	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -173,7 +177,7 @@ func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security stri
 					switch {
 					case strings.HasPrefix(command, "EHLO"):
 						if secure {
-							_ = p.PrintfLine("250-provider\r\n250 AUTH PLAIN")
+							_ = p.PrintfLine("250-provider\r\n250 AUTH %s", mechanism)
 						} else {
 							_ = p.PrintfLine("250-provider\r\n250 STARTTLS")
 						}
@@ -190,11 +194,25 @@ func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security stri
 						} else {
 							_ = p.PrintfLine("535 rejected")
 						}
+					case mechanism == "LOGIN" && strings.HasPrefix(command, "AUTH LOGIN "):
+						username := strings.TrimPrefix(command, "AUTH LOGIN ")
+						_ = p.PrintfLine("334 UGFzc3dvcmQ6")
+						password, _ := p.ReadLine()
+						authed = secure && username == base64.StdEncoding.EncodeToString([]byte("provider-user")) && password == base64.StdEncoding.EncodeToString([]byte("provider-smtp-secret"))
+						if authed {
+							_ = p.PrintfLine("235 authenticated")
+						} else {
+							_ = p.PrintfLine("535 rejected")
+						}
 					case command == "QUIT":
 						_ = p.PrintfLine("221 Bye")
 						return
 					case !authed:
 						_ = p.PrintfLine("530 Authenticate first")
+					case strings.HasPrefix(command, "RCPT TO:<later@"):
+						_ = p.PrintfLine("450 4.2.0 greylisted")
+					case strings.HasPrefix(command, "RCPT TO:<gone@"):
+						_ = p.PrintfLine("550 5.1.1 unknown user")
 					case strings.HasPrefix(command, "MAIL FROM:"), strings.HasPrefix(command, "RCPT TO:"), command == "RSET", command == "NOOP":
 						_ = p.PrintfLine("250 Accepted")
 					case command == "DATA":
@@ -203,8 +221,15 @@ func smtpProvider(t *testing.T, s *Service, tlsConfig *tls.Config, security stri
 						if err != nil {
 							return
 						}
-						messages <- string(data)
-						_ = p.PrintfLine("250 queued")
+						switch {
+						case strings.Contains(string(data), "reject-permanently"):
+							_ = p.PrintfLine("550 5.7.1 rejected")
+						case strings.Contains(string(data), "reject-temporarily"):
+							_ = p.PrintfLine("451 4.3.0 try later")
+						default:
+							messages <- string(data)
+							_ = p.PrintfLine("250 queued")
+						}
 					default:
 						_ = p.PrintfLine("500 Unknown")
 					}
@@ -1013,5 +1038,49 @@ func TestProxyRequiresValidCertificateAndRespectsOutboundPolicy(t *testing.T) {
 	}
 	if _, _, err := s.connectSMTP(context.Background(), Target{Host: "127.0.0.1", Port: 465, Security: "tls"}); err == nil {
 		t.Fatal("outbound port policy bypassed")
+	}
+}
+
+func TestSMTPRelayKeepsProviderFailureClassAndSupportsLogin(t *testing.T) {
+	s, id, options := proxyFixture(t)
+	target, messages := smtpProvider(t, s, options, "tls", "LOGIN")
+	if _, err := s.Save(id, testPassword, Targets{SMTP: &target}, "*"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Start(); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		recipient, body string
+		code            int
+	}{
+		{"later@example.test", "Hello", 451},
+		{"gone@example.test", "Hello", 554},
+		{"to@example.test", "reject-temporarily", 451},
+		{"to@example.test", "reject-permanently", 554},
+		{"to@example.test", "Hello", 0},
+	} {
+		client, err := gosmtp.DialTLS(s.listeners[1].Addr().String(), options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = client.Auth(sasl.NewPlainClient("", "alice@example.test", testPassword)); err != nil {
+			t.Fatal(err)
+		}
+		err = client.SendMail(target.SenderEmail, []string{test.recipient}, strings.NewReader("From: "+target.SenderEmail+"\r\n\r\n"+test.body+"\r\n"))
+		_ = client.Close()
+		var reply *gosmtp.SMTPError
+		if test.code == 0 {
+			if err != nil {
+				t.Fatal(err)
+			}
+		} else if !errors.As(err, &reply) || reply.Code != test.code {
+			t.Fatalf("%s %s: got %v, want %d", test.recipient, test.body, err, test.code)
+		}
+	}
+	select {
+	case <-messages:
+	case <-time.After(time.Second):
+		t.Fatal("accepted message missing")
 	}
 }

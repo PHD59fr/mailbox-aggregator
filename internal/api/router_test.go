@@ -225,3 +225,23 @@ func TestAccountConfigurationUsesEncryptedVaultOnly(t *testing.T) {
 		t.Fatal("saved encrypted accounts did not round trip")
 	}
 }
+
+func TestSignedInUsersBehindOneAddressHaveSeparateBudgets(t *testing.T) {
+	f := newAPIFixture(t)
+	_, first, _ := f.addUser(t, "a@example.test")
+	_, second, _ := f.addUser(t, "b@example.test")
+	get := func(token string) int {
+		return perform(f, http.MethodGet, "/api/v1/session", token, "", nil).Code
+	}
+	for i := 0; i < 300; i++ {
+		if code := get(first); code != http.StatusOK {
+			t.Fatalf("request %d: %d", i, code)
+		}
+	}
+	if code := get(first); code != http.StatusTooManyRequests {
+		t.Fatalf("account budget not enforced: %d", code)
+	}
+	if code := get(second); code != http.StatusOK {
+		t.Fatalf("another account was limited: %d", code)
+	}
+}

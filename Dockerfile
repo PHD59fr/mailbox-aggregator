@@ -6,7 +6,7 @@ RUN npm ci --no-audit --no-fund
 COPY web/ ./
 RUN npm run build
 
-FROM golang:1.27.0-alpine AS go-build
+FROM golang:1.27-alpine AS go-build
 WORKDIR /src
 RUN apk add --no-cache ca-certificates tzdata upx
 COPY go.mod go.sum ./

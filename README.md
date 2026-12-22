@@ -177,7 +177,7 @@ Screenshots use synthetic messages and demonstration addresses.
 | Workflow | Requirements |
 |----------|--------------|
 | Docker | Docker Engine and Docker Compose. The build includes the frontend and Go binary. |
-| Native | Go **1.27.0** or a compatible 1.27 patch release, Node.js **24**, npm, and `make` for the helper commands. |
+| Native | Go **1.27.5** or a later 1.27 patch release, Node.js **24**, npm, and `make` for the helper commands. |
 | Browser access | HTTPS for remote access. Local development can use `http://localhost:8080`. |
 
 ### 1. Clone and configure
@@ -209,7 +209,7 @@ go run ./cmd/opaque-setup
 With Docker only, generate it using the Go build image:
 
 ```sh
-docker run --rm -v "$PWD:/src" -w /src golang:1.27.0-alpine \
+docker run --rm -v "$PWD:/src" -w /src golang:1.27-alpine \
   go run ./cmd/opaque-setup
 ```
 
