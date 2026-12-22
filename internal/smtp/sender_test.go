@@ -43,7 +43,7 @@ func TestSenderTLSAndSTARTTLS(t *testing.T) {
 	serverTLS := &tls.Config{Certificates: []tls.Certificate{{Certificate: [][]byte{der}, PrivateKey: key}}, MinVersion: tls.VersionTLS12}
 
 	for _, test := range []struct{ security, outcome string }{
-		{"tls", "accepted"}, {"starttls", "accepted"}, {"tls", "login"}, {"starttls", "missing-starttls"}, {"tls", "deadline"}, {"tls", "quit-disconnect"}, {"tls", "unknown"}, {"tls", "auth-rejected"}, {"tls", "untrusted"}, {"tls", "probe"}, {"starttls", "probe"}, {"tls", "oauth-accepted"}, {"starttls", "oauth-probe"}, {"tls", "oauth-unsupported"},
+		{"tls", "accepted"}, {"starttls", "accepted"}, {"tls", "login"}, {"starttls", "missing-starttls"}, {"tls", "deadline"}, {"tls", "quit-disconnect"}, {"tls", "unknown"}, {"tls", "rejected"}, {"tls", "deferred"}, {"tls", "auth-rejected"}, {"tls", "untrusted"}, {"tls", "probe"}, {"starttls", "probe"}, {"tls", "oauth-accepted"}, {"starttls", "oauth-probe"}, {"tls", "oauth-unsupported"},
 	} {
 		t.Run(test.security+"/"+test.outcome, func(t *testing.T) {
 			listener, err := net.Listen("tcp", "127.0.0.1:0")
@@ -139,7 +139,14 @@ func TestSenderTLSAndSTARTTLS(t *testing.T) {
 						if test.outcome == "unknown" {
 							return
 						}
-						_ = protocol.PrintfLine("250 queued")
+						switch test.outcome {
+						case "rejected":
+							_ = protocol.PrintfLine("550 5.7.1 rejected")
+						case "deferred":
+							_ = protocol.PrintfLine("451 4.3.0 try later")
+						default:
+							_ = protocol.PrintfLine("250 queued")
+						}
 					case line == "QUIT":
 						if test.outcome != "quit-disconnect" {
 							_ = protocol.PrintfLine("221 bye")
@@ -176,6 +183,10 @@ func TestSenderTLSAndSTARTTLS(t *testing.T) {
 			case "unknown":
 				if !errors.Is(err, ErrSubmissionUnknown) {
 					t.Fatalf("expected ambiguous submission, got %v", err)
+				}
+			case "rejected", "deferred":
+				if err == nil || errors.Is(err, ErrSubmissionUnknown) {
+					t.Fatalf("explicit refusal must be a definite failure, got %v", err)
 				}
 			case "oauth-unsupported", "auth-rejected", "untrusted", "missing-starttls", "deadline":
 				if err == nil {

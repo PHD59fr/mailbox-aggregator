@@ -108,6 +108,12 @@ Terminate TLS at a maintained reverse proxy. Set `SESSION_COOKIE_SECURE=true` in
 production. Leave `TRUSTED_PROXIES` empty unless the proxy source CIDRs are known;
 never trust arbitrary forwarded headers. Restrict direct access to port 8080.
 
+Signed-in requests are rate limited per account. Registration, login and
+connection tests are limited per client IP: behind a reverse proxy, set
+`TRUSTED_PROXIES` in `.env` to the address the application sees for that proxy
+(with Compose, usually the Docker network gateway), otherwise all users share
+those limits.
+
 If desktop login works on localhost but mobile login fails at an HTTP LAN/IP
 address, check HTTPS first. Compose deliberately forces Secure cookies; browsers
 will not send them over ordinary HTTP to a remote host, even with a correct
